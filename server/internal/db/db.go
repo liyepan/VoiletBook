@@ -1,0 +1,615 @@
+package db
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"git.linuxacme.com/liyepan/VoiletBook/server/internal/auth"
+	_ "modernc.org/sqlite"
+)
+
+type Store struct {
+	DB        *sql.DB
+	jwtSecret string
+}
+
+type User struct {
+	ID           int64  `json:"id"`
+	Username     string `json:"username"`
+	Email        string `json:"email"`
+	PasswordHash string `json:"-"`
+	Nickname     string `json:"nickname"`
+	AvatarURL    string `json:"avatar_url"`
+	Role         string `json:"role"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
+type Bookshelf struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	BookCount   int    `json:"book_count"`
+	CreatedAt   string `json:"created_at"`
+}
+
+type Book struct {
+	ID         int64   `json:"id"`
+	Title      string  `json:"title"`
+	Author     string  `json:"author"`
+	Format     string  `json:"format"`
+	FileSize   int64   `json:"file_size"`
+	WebDAVPath string  `json:"-"`
+	ShelfID    *int64  `json:"shelf_id"`
+	ShelfName  string  `json:"shelf_name"`
+	UploadedBy int64   `json:"uploaded_by"`
+	IsFavorite bool    `json:"is_favorite"`
+	Progress   float64 `json:"progress"`
+	Location   string  `json:"location"`
+	CreatedAt  string  `json:"created_at"`
+}
+
+type WebDAVConfig struct {
+	URL         string `json:"url"`
+	Username    string `json:"username"`
+	Password    string `json:"-"`
+	BaseDir     string `json:"base_dir"`
+	Configured  bool   `json:"configured"`
+	HasPassword bool   `json:"has_password"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+var ErrNotFound = errors.New("not found")
+var ErrConflict = errors.New("already exists")
+
+func Open(dbDir, jwtSecret string) (*Store, error) {
+	dbPath := filepath.Join(dbDir, "voiletbook.db")
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)", dbPath)
+	sqlDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	sqlDB.SetMaxOpenConns(1) // SQLite single-writer best practice
+	if err := sqlDB.Ping(); err != nil {
+		sqlDB.Close()
+		return nil, err
+	}
+	s := &Store{DB: sqlDB, jwtSecret: jwtSecret}
+	if err := s.migrate(); err != nil {
+		sqlDB.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.DB.Close()
+}
+
+func (s *Store) migrate() error {
+	schema := `
+CREATE TABLE IF NOT EXISTS users (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+	email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+	password_hash TEXT NOT NULL,
+	nickname TEXT NOT NULL DEFAULT '',
+	avatar_url TEXT NOT NULL DEFAULT '',
+	role TEXT NOT NULL DEFAULT 'user',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bookshelves (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL UNIQUE,
+	description TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS books (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	title TEXT NOT NULL,
+	author TEXT NOT NULL DEFAULT '',
+	format TEXT NOT NULL,
+	file_size INTEGER NOT NULL DEFAULT 0,
+	webdav_path TEXT NOT NULL,
+	shelf_id INTEGER REFERENCES bookshelves(id) ON DELETE SET NULL,
+	uploaded_by INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_books_title ON books(title COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_books_shelf ON books(shelf_id);
+
+CREATE TABLE IF NOT EXISTS favorites (
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, book_id)
+);
+
+CREATE TABLE IF NOT EXISTS reading_progress (
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+	location TEXT NOT NULL DEFAULT '',
+	progress REAL NOT NULL DEFAULT 0,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, book_id)
+);
+
+CREATE TABLE IF NOT EXISTS webdav_config (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	url TEXT NOT NULL DEFAULT '',
+	username TEXT NOT NULL DEFAULT '',
+	password_enc TEXT NOT NULL DEFAULT '',
+	base_dir TEXT NOT NULL DEFAULT '/VoiletBook',
+	updated_at TEXT NOT NULL
+);
+`
+	if _, err := s.DB.Exec(schema); err != nil {
+		return err
+	}
+
+	// Seed default starter bookshelves only on brand-new database
+	var shelfCount int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM bookshelves").Scan(&shelfCount); err == nil && shelfCount == 0 {
+		now := nowISO()
+		defaults := [][2]string{
+			{"默认书架", "通用书籍分类"},
+			{"文学经典", "小说、散文与人文社科"},
+			{"技术编程", "计算机、工程与参考手册"},
+		}
+		for _, d := range defaults {
+			_, _ = s.DB.Exec("INSERT OR IGNORE INTO bookshelves(name, description, created_at) VALUES(?, ?, ?)", d[0], d[1], now)
+		}
+	}
+	return nil
+}
+
+func nowISO() string {
+	return time.Now().UTC().Format(time.RFC3339)
+}
+
+func (s *Store) EnsureAdmin(username, password, email string) error {
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	now := nowISO()
+	var id int64
+	err = s.DB.QueryRow("SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1").Scan(&id)
+	if err == nil {
+		_, err = s.DB.Exec(
+			"UPDATE users SET username = ?, email = ?, password_hash = ?, role = 'admin', updated_at = ? WHERE id = ?",
+			username, email, hash, now, id,
+		)
+		return err
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	// Check if user with same username or email exists
+	err = s.DB.QueryRow("SELECT id FROM users WHERE username = ? OR email = ? LIMIT 1", username, email).Scan(&id)
+	if err == nil {
+		_, err = s.DB.Exec(
+			"UPDATE users SET username = ?, email = ?, password_hash = ?, role = 'admin', updated_at = ? WHERE id = ?",
+			username, email, hash, now, id,
+		)
+		return err
+	}
+	_, err = s.DB.Exec(
+		"INSERT INTO users(username, email, password_hash, nickname, avatar_url, role, created_at, updated_at) VALUES(?, ?, ?, ?, '', 'admin', ?, ?)",
+		username, email, hash, "管理员", now, now,
+	)
+	return err
+}
+
+func (s *Store) CreateUser(email, password, nickname string) (*User, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+	if email == "" || !strings.Contains(email, "@") {
+		return nil, fmt.Errorf("邮箱格式不正确")
+	}
+	if len(password) < 6 {
+		return nil, fmt.Errorf("密码长度至少为 6 位")
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+
+	var username string
+	for i := 0; i < 10; i++ {
+		cand, err := auth.GenerateRandomUsername()
+		if err != nil {
+			return nil, err
+		}
+		var exists int
+		_ = s.DB.QueryRow("SELECT COUNT(*) FROM users WHERE username = ?", cand).Scan(&exists)
+		if exists == 0 {
+			username = cand
+			break
+		}
+	}
+	if username == "" {
+		return nil, fmt.Errorf("无法生成随机用户名")
+	}
+	nickname = strings.TrimSpace(nickname)
+	if nickname == "" {
+		nickname = username
+	}
+	now := nowISO()
+	res, err := s.DB.Exec(
+		"INSERT INTO users(username, email, password_hash, nickname, avatar_url, role, created_at, updated_at) VALUES(?, ?, ?, ?, '', 'user', ?, ?)",
+		username, email, hash, nickname, now, now,
+	)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, ErrConflict
+		}
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return s.GetUserByID(id)
+}
+
+func (s *Store) GetUserByID(id int64) (*User, error) {
+	var u User
+	err := s.DB.QueryRow(
+		"SELECT id, username, email, password_hash, nickname, avatar_url, role, created_at, updated_at FROM users WHERE id = ?",
+		id,
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Nickname, &u.AvatarURL, &u.Role, &u.CreatedAt, &u.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *Store) GetUserByIdentifier(identifier string) (*User, error) {
+	identifier = strings.TrimSpace(identifier)
+	var u User
+	err := s.DB.QueryRow(
+		"SELECT id, username, email, password_hash, nickname, avatar_url, role, created_at, updated_at FROM users WHERE username = ? OR email = ? LIMIT 1",
+		identifier, identifier,
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Nickname, &u.AvatarURL, &u.Role, &u.CreatedAt, &u.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *Store) UpdateUserProfile(userID int64, nickname string) (*User, error) {
+	nickname = strings.TrimSpace(nickname)
+	if nickname == "" {
+		return nil, fmt.Errorf("昵称不能为空")
+	}
+	_, err := s.DB.Exec("UPDATE users SET nickname = ?, updated_at = ? WHERE id = ?", nickname, nowISO(), userID)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetUserByID(userID)
+}
+
+func (s *Store) UpdateUserAvatar(userID int64, avatarURL string) (*User, error) {
+	_, err := s.DB.Exec("UPDATE users SET avatar_url = ?, updated_at = ? WHERE id = ?", avatarURL, nowISO(), userID)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetUserByID(userID)
+}
+
+// --- Bookshelves ---
+
+func (s *Store) ListShelves() ([]Bookshelf, error) {
+	rows, err := s.DB.Query(`
+		SELECT bs.id, bs.name, bs.description, bs.created_at, COUNT(b.id)
+		FROM bookshelves bs
+		LEFT JOIN books b ON b.shelf_id = bs.id
+		GROUP BY bs.id
+		ORDER BY bs.id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Bookshelf{}
+	for rows.Next() {
+		var sh Bookshelf
+		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Description, &sh.CreatedAt, &sh.BookCount); err != nil {
+			return nil, err
+		}
+		out = append(out, sh)
+	}
+	return out, nil
+}
+
+func (s *Store) CreateShelf(name, description string) (*Bookshelf, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("书架名称不能为空")
+	}
+	now := nowISO()
+	res, err := s.DB.Exec("INSERT INTO bookshelves(name, description, created_at) VALUES(?, ?, ?)", name, strings.TrimSpace(description), now)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, ErrConflict
+		}
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &Bookshelf{ID: id, Name: name, Description: strings.TrimSpace(description), BookCount: 0, CreatedAt: now}, nil
+}
+
+func (s *Store) UpdateShelf(id int64, name, description string) (*Bookshelf, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("书架名称不能为空")
+	}
+	res, err := s.DB.Exec("UPDATE bookshelves SET name = ?, description = ? WHERE id = ?", name, strings.TrimSpace(description), id)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, ErrConflict
+		}
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	var sh Bookshelf
+	err = s.DB.QueryRow(`
+		SELECT bs.id, bs.name, bs.description, bs.created_at, COUNT(b.id)
+		FROM bookshelves bs LEFT JOIN books b ON b.shelf_id = bs.id
+		WHERE bs.id = ? GROUP BY bs.id
+	`, id).Scan(&sh.ID, &sh.Name, &sh.Description, &sh.CreatedAt, &sh.BookCount)
+	if err != nil {
+		return nil, err
+	}
+	return &sh, nil
+}
+
+func (s *Store) DeleteShelf(id int64) error {
+	res, err := s.DB.Exec("DELETE FROM bookshelves WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Books ---
+
+func (s *Store) CreateBook(title, author, format string, fileSize int64, webdavPath string, shelfID *int64, uploadedBy int64) (*Book, error) {
+	now := nowISO()
+	res, err := s.DB.Exec(`
+		INSERT INTO books(title, author, format, file_size, webdav_path, shelf_id, uploaded_by, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, strings.TrimSpace(title), strings.TrimSpace(author), strings.ToLower(strings.TrimSpace(format)), fileSize, webdavPath, shelfID, uploadedBy, now, now)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return s.GetBookByID(id, uploadedBy)
+}
+
+func (s *Store) GetBookByID(id int64, userID int64) (*Book, error) {
+	var b Book
+	var shelfID sql.NullInt64
+	var shelfName sql.NullString
+	var fav int
+	var progress sql.NullFloat64
+	var location sql.NullString
+	err := s.DB.QueryRow(`
+		SELECT b.id, b.title, b.author, b.format, b.file_size, b.webdav_path, b.shelf_id,
+		       COALESCE(bs.name, ''), b.uploaded_by, b.created_at,
+		       CASE WHEN f.book_id IS NOT NULL THEN 1 ELSE 0 END,
+		       COALESCE(rp.progress, 0), COALESCE(rp.location, '')
+		FROM books b
+		LEFT JOIN bookshelves bs ON bs.id = b.shelf_id
+		LEFT JOIN favorites f ON f.book_id = b.id AND f.user_id = ?
+		LEFT JOIN reading_progress rp ON rp.book_id = b.id AND rp.user_id = ?
+		WHERE b.id = ?
+	`, userID, userID, id).Scan(
+		&b.ID, &b.Title, &b.Author, &b.Format, &b.FileSize, &b.WebDAVPath, &shelfID,
+		&shelfName, &b.UploadedBy, &b.CreatedAt, &fav, &progress, &location,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if shelfID.Valid {
+		v := shelfID.Int64
+		b.ShelfID = &v
+	}
+	b.ShelfName = shelfName.String
+	b.IsFavorite = fav == 1
+	b.Progress = progress.Float64
+	b.Location = location.String
+	return &b, nil
+}
+
+type BookFilter struct {
+	UserID        int64
+	FavoritesOnly bool
+	ShelfID       *int64 // nil = all, 0 = uncategorized, >0 = specific shelf
+	Query         string
+}
+
+func (s *Store) ListBooks(f BookFilter) ([]Book, error) {
+	where := []string{"1=1"}
+	args := []any{f.UserID, f.UserID}
+
+	if f.FavoritesOnly {
+		where = append(where, "f.book_id IS NOT NULL")
+	}
+	if f.ShelfID != nil {
+		if *f.ShelfID == 0 {
+			where = append(where, "b.shelf_id IS NULL")
+		} else {
+			where = append(where, "b.shelf_id = ?")
+			args = append(args, *f.ShelfID)
+		}
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		where = append(where, "(b.title LIKE ? OR b.author LIKE ?)")
+		pat := "%" + q + "%"
+		args = append(args, pat, pat)
+	}
+
+	query := fmt.Sprintf(`
+		SELECT b.id, b.title, b.author, b.format, b.file_size, b.webdav_path, b.shelf_id,
+		       COALESCE(bs.name, ''), b.uploaded_by, b.created_at,
+		       CASE WHEN f.book_id IS NOT NULL THEN 1 ELSE 0 END,
+		       COALESCE(rp.progress, 0), COALESCE(rp.location, '')
+		FROM books b
+		LEFT JOIN bookshelves bs ON bs.id = b.shelf_id
+		LEFT JOIN favorites f ON f.book_id = b.id AND f.user_id = ?
+		LEFT JOIN reading_progress rp ON rp.book_id = b.id AND rp.user_id = ?
+		WHERE %s
+		ORDER BY b.title COLLATE NOCASE ASC, b.id ASC
+	`, strings.Join(where, " AND "))
+
+	rows, err := s.DB.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []Book{}
+	for rows.Next() {
+		var b Book
+		var shelfID sql.NullInt64
+		var fav int
+		if err := rows.Scan(
+			&b.ID, &b.Title, &b.Author, &b.Format, &b.FileSize, &b.WebDAVPath, &shelfID,
+			&b.ShelfName, &b.UploadedBy, &b.CreatedAt, &fav, &b.Progress, &b.Location,
+		); err != nil {
+			return nil, err
+		}
+		if shelfID.Valid {
+			v := shelfID.Int64
+			b.ShelfID = &v
+		}
+		b.IsFavorite = fav == 1
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+func (s *Store) DeleteBook(id int64) (string, error) {
+	var webdavPath string
+	err := s.DB.QueryRow("SELECT webdav_path FROM books WHERE id = ?", id).Scan(&webdavPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	_, err = s.DB.Exec("DELETE FROM books WHERE id = ?", id)
+	return webdavPath, err
+}
+
+func (s *Store) ToggleFavorite(userID, bookID int64) (bool, error) {
+	var exists int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM books WHERE id = ?", bookID).Scan(&exists); err != nil || exists == 0 {
+		return false, ErrNotFound
+	}
+	var fav int
+	_ = s.DB.QueryRow("SELECT COUNT(*) FROM favorites WHERE user_id = ? AND book_id = ?", userID, bookID).Scan(&fav)
+	if fav > 0 {
+		_, err := s.DB.Exec("DELETE FROM favorites WHERE user_id = ? AND book_id = ?", userID, bookID)
+		return false, err
+	}
+	_, err := s.DB.Exec("INSERT INTO favorites(user_id, book_id, created_at) VALUES(?, ?, ?)", userID, bookID, nowISO())
+	return true, err
+}
+
+func (s *Store) SaveReadingProgress(userID, bookID int64, location string, progress float64) error {
+	if progress < 0 {
+		progress = 0
+	}
+	if progress > 1 {
+		progress = 1
+	}
+	_, err := s.DB.Exec(`
+		INSERT INTO reading_progress(user_id, book_id, location, progress, updated_at)
+		VALUES(?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, book_id) DO UPDATE SET location = excluded.location, progress = excluded.progress, updated_at = excluded.updated_at
+	`, userID, bookID, location, progress, nowISO())
+	return err
+}
+
+// --- WebDAV Config ---
+
+func (s *Store) GetWebDAVConfig() (*WebDAVConfig, error) {
+	var cfg WebDAVConfig
+	var passEnc string
+	err := s.DB.QueryRow("SELECT url, username, password_enc, base_dir, updated_at FROM webdav_config WHERE id = 1").
+		Scan(&cfg.URL, &cfg.Username, &passEnc, &cfg.BaseDir, &cfg.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &WebDAVConfig{BaseDir: "/VoiletBook", Configured: false}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if passEnc != "" {
+		dec, err := auth.DecryptSecret(s.jwtSecret, passEnc)
+		if err == nil {
+			cfg.Password = dec
+			cfg.HasPassword = true
+		}
+	}
+	cfg.Configured = strings.TrimSpace(cfg.URL) != ""
+	return &cfg, nil
+}
+
+func (s *Store) SaveWebDAVConfig(url, username, password, baseDir string) (*WebDAVConfig, error) {
+	url = strings.TrimSpace(url)
+	username = strings.TrimSpace(username)
+	baseDir = strings.TrimSpace(baseDir)
+	if baseDir == "" {
+		baseDir = "/VoiletBook"
+	}
+
+	existing, _ := s.GetWebDAVConfig()
+	finalPass := password
+	if finalPass == "" && existing != nil {
+		finalPass = existing.Password
+	}
+	passEnc, err := auth.EncryptSecret(s.jwtSecret, finalPass)
+	if err != nil {
+		return nil, err
+	}
+	now := nowISO()
+	_, err = s.DB.Exec(`
+		INSERT INTO webdav_config(id, url, username, password_enc, base_dir, updated_at)
+		VALUES(1, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET url = excluded.url, username = excluded.username,
+			password_enc = excluded.password_enc, base_dir = excluded.base_dir, updated_at = excluded.updated_at
+	`, url, username, passEnc, baseDir, now)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetWebDAVConfig()
+}
+
+func (s *Store) Stats() (books int, shelves int, users int) {
+	_ = s.DB.QueryRow("SELECT COUNT(*) FROM books").Scan(&books)
+	_ = s.DB.QueryRow("SELECT COUNT(*) FROM bookshelves").Scan(&shelves)
+	_ = s.DB.QueryRow("SELECT COUNT(*) FROM users").Scan(&users)
+	return
+}

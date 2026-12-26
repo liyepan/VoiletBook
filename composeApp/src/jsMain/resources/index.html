@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>VoiletBook · 轻盈私人书房</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236B4EFF'/%3E%3Cpath d='M18 16h12c5 0 8 3 8 7v25c-2-2-5-3-8-3H18V16zm28 0H34c-5 0-8 3-8 7v25c2-2 5-3 8-3h12V16z' fill='%23FAF7F2' opacity='0.95'/%3E%3C/svg%3E" />
+  <style>
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background-color: #FAF7F2;
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "PingFang SC", sans-serif;
+    }
+    #ComposeTarget {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #loading-splash {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #FAF7F2;
+      color: #241F1A;
+      z-index: 9999;
+      transition: opacity 0.35s ease;
+    }
+    #loading-splash.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .splash-logo {
+      width: 56px;
+      height: 56px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, #6B4EFF, #9B7BFF);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-weight: 700;
+      font-size: 24px;
+      box-shadow: 0 10px 28px rgba(107, 78, 255, 0.28);
+      margin-bottom: 14px;
+    }
+    .splash-title { font-size: 18px; font-weight: 600; letter-spacing: 0.4px; }
+    .splash-sub { font-size: 13px; color: #7C7267; margin-top: 6px; }
+    #reader-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 10000;
+      background: #18181b;
+      display: none;
+    }
+    #reader-overlay.open { display: block; }
+    #reader-overlay iframe {
+      width: 100%;
+      height: 100%;
+      border: none;
+    }
+  </style>
+  <script src="skiko.js"></script>
+</head>
+<body>
+  <div id="loading-splash">
+    <div class="splash-logo">V</div>
+    <div class="splash-title">VoiletBook</div>
+    <div class="splash-sub">正在准备您的私人书房...</div>
+  </div>
+  <canvas id="ComposeTarget"></canvas>
+  <div id="reader-overlay"><iframe id="reader-frame" src="about:blank"></iframe></div>
+  <script>
+    window.__voiletOpenReader = function(url) {
+      var overlay = document.getElementById("reader-overlay");
+      var frame = document.getElementById("reader-frame");
+      frame.src = url;
+      overlay.classList.add("open");
+    };
+    window.__voiletCloseReader = function() {
+      var overlay = document.getElementById("reader-overlay");
+      var frame = document.getElementById("reader-frame");
+      overlay.classList.remove("open");
+      frame.src = "about:blank";
+    };
+    window.addEventListener("message", function(ev) {
+      if (ev.data && ev.data.type === "voiletbook-close-reader") {
+        window.__voiletCloseReader();
+      }
+    });
+    window.__voiletHideSplash = function() {
+      var el = document.getElementById("loading-splash");
+      if (el) el.classList.add("hidden");
+    };
+  </script>
+  <script src="voiletbook.js"></script>
+</body>
+</html>

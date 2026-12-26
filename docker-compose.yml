@@ -1,0 +1,15 @@
+services:
+  voiletbook:
+    image: git.linuxacme.com/liyepan/voiletbook:latest
+    container_name: voiletbook
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - DB_DIR=/app/db
+      - ADMIN_USERNAME=admin
+      - ADMIN_PASSWORD=change_me_strong_password
+      - ADMIN_EMAIL=admin@example.com
+    volumes:
+      - ./db:/app/db
