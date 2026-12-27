@@ -169,6 +169,10 @@ CREATE TABLE IF NOT EXISTS webdav_config (
 		}
 	}
 
+	if err := s.migrateIndex(); err != nil {
+		return err
+	}
+
 	// Seed default starter bookshelves only on brand-new database
 	var shelfCount int
 	if err := s.DB.QueryRow("SELECT COUNT(*) FROM bookshelves").Scan(&shelfCount); err == nil && shelfCount == 0 {
@@ -846,4 +850,164 @@ func (s *Store) BookFingerprint(id int64) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%d|%s|%s|%s", size, mtime, etag, updated), nil
+}
+
+// --- Book index (v0.4.0) ---
+
+type IndexRecord struct {
+	BookID       int64   `json:"book_id"`
+	Status       string  `json:"status"`
+	Error        string  `json:"error"`
+	Format       string  `json:"format"`
+	Encoding     string  `json:"encoding"`
+	TotalChars   int64   `json:"total_chars"`
+	Pages        int     `json:"pages"`
+	PageWidth    float64 `json:"page_width"`
+	PageHeight   float64 `json:"page_height"`
+	TOCJSON      string  `json:"-"`
+	ChaptersJSON string  `json:"-"`
+	TOCDetected  bool    `json:"toc_detected"`
+	UpdatedAt    string  `json:"updated_at"`
+}
+
+func (s *Store) migrateIndex() error {
+	_, err := s.DB.Exec(`
+CREATE TABLE IF NOT EXISTS book_index (
+	book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+	status TEXT NOT NULL DEFAULT 'pending',
+	error TEXT NOT NULL DEFAULT '',
+	format TEXT NOT NULL DEFAULT '',
+	encoding TEXT NOT NULL DEFAULT '',
+	total_chars INTEGER NOT NULL DEFAULT 0,
+	pages INTEGER NOT NULL DEFAULT 0,
+	page_width REAL NOT NULL DEFAULT 0,
+	page_height REAL NOT NULL DEFAULT 0,
+	toc_json TEXT NOT NULL DEFAULT '',
+	chapters_json TEXT NOT NULL DEFAULT '',
+	toc_detected INTEGER NOT NULL DEFAULT 0,
+	updated_at TEXT NOT NULL DEFAULT ''
+);`)
+	return err
+}
+
+func (s *Store) GetIndex(bookID int64) (*IndexRecord, error) {
+	var r IndexRecord
+	var det int
+	err := s.DB.QueryRow(`SELECT book_id, status, error, format, encoding, total_chars, pages, page_width, page_height, toc_json, chapters_json, toc_detected, updated_at FROM book_index WHERE book_id = ?`, bookID).
+		Scan(&r.BookID, &r.Status, &r.Error, &r.Format, &r.Encoding, &r.TotalChars, &r.Pages, &r.PageWidth, &r.PageHeight, &r.TOCJSON, &r.ChaptersJSON, &det, &r.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.TOCDetected = det != 0
+	return &r, nil
+}
+
+func (s *Store) SetIndexStatus(bookID int64, status, errMsg string) error {
+	_, err := s.DB.Exec(`INSERT INTO book_index(book_id, status, error, updated_at) VALUES(?, ?, ?, ?)
+		ON CONFLICT(book_id) DO UPDATE SET status = excluded.status, error = excluded.error, updated_at = excluded.updated_at`,
+		bookID, status, errMsg, nowISO())
+	return err
+}
+
+// SaveIndexReady stores metadata of a finished index and marks it ready.
+func (s *Store) SaveIndexReady(r *IndexRecord) error {
+	det := 0
+	if r.TOCDetected {
+		det = 1
+	}
+	_, err := s.DB.Exec(`INSERT INTO book_index(book_id, status, error, format, encoding, total_chars, pages, page_width, page_height, toc_json, chapters_json, toc_detected, updated_at)
+		VALUES(?, 'ready', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(book_id) DO UPDATE SET status = 'ready', error = '', format = excluded.format, encoding = excluded.encoding,
+		total_chars = excluded.total_chars, pages = excluded.pages, page_width = excluded.page_width, page_height = excluded.page_height,
+		toc_json = excluded.toc_json, chapters_json = excluded.chapters_json, toc_detected = excluded.toc_detected, updated_at = excluded.updated_at`,
+		r.BookID, r.Format, r.Encoding, r.TotalChars, r.Pages, r.PageWidth, r.PageHeight, r.TOCJSON, r.ChaptersJSON, det, nowISO())
+	return err
+}
+
+// MarkIndexFailed records a failure. If the book already has a usable index
+// (keepReady), the status stays ready and only the error is recorded.
+func (s *Store) MarkIndexFailed(bookID int64, msg string, keepReady bool) error {
+	if keepReady {
+		_, err := s.DB.Exec(`UPDATE book_index SET status = 'ready', error = ?, updated_at = ? WHERE book_id = ?`, msg, nowISO(), bookID)
+		return err
+	}
+	return s.SetIndexStatus(bookID, "failed", msg)
+}
+
+type BookRef struct {
+	ID         int64
+	Format     string
+	WebDAVPath string
+	Title      string
+}
+
+func (s *Store) ListBookRefs() ([]BookRef, error) {
+	rows, err := s.DB.Query(`SELECT id, format, webdav_path, title FROM books ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BookRef
+	for rows.Next() {
+		var b BookRef
+		if err := rows.Scan(&b.ID, &b.Format, &b.WebDAVPath, &b.Title); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetBookRef(id int64) (*BookRef, error) {
+	var b BookRef
+	err := s.DB.QueryRow(`SELECT id, format, webdav_path, title FROM books WHERE id = ?`, id).Scan(&b.ID, &b.Format, &b.WebDAVPath, &b.Title)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// BooksNeedingIndex returns books without a ready index, and resets
+// interrupted "indexing" rows to pending.
+func (s *Store) BooksNeedingIndex() ([]int64, error) {
+	if _, err := s.DB.Exec(`UPDATE book_index SET status = 'pending' WHERE status = 'indexing'`); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Query(`SELECT b.id FROM books b LEFT JOIN book_index i ON i.book_id = b.id WHERE i.book_id IS NULL OR i.status <> 'ready' ORDER BY b.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) IndexCounts() map[string]int {
+	out := map[string]int{"pending": 0, "indexing": 0, "ready": 0, "failed": 0}
+	rows, err := s.DB.Query(`SELECT COALESCE(i.status, 'pending'), COUNT(*) FROM books b LEFT JOIN book_index i ON i.book_id = b.id GROUP BY 1`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st string
+		var n int
+		if rows.Scan(&st, &n) == nil {
+			out[st] = n
+		}
+	}
+	return out
 }

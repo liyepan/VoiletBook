@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -453,4 +454,46 @@ func (m *Manager) Seed(bookID int64, fingerprint, localPath string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "fingerprint"), []byte(fingerprint), 0o644)
+}
+
+// Inspect returns page count, first page size and outline of a local PDF.
+func Inspect(src string) (int, float64, float64, []TOCItem, error) {
+	pages, err := pageCount(context.Background(), src)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
+	w, h := pageSize(src)
+	return pages, w, h, outline(context.Background(), src), nil
+}
+
+// FindCachedSource returns a source PDF cached by older versions, if any.
+func (m *Manager) FindCachedSource(bookID int64) string {
+	entries, _ := os.ReadDir(m.Root)
+	prefix := fmt.Sprintf("%d-", bookID)
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+			p := filepath.Join(m.Root, e.Name(), "source.pdf")
+			if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+var fgWaiters int32
+
+func (m *Manager) AcquireRender() {
+	atomic.AddInt32(&fgWaiters, 1)
+	m.sem <- struct{}{}
+	atomic.AddInt32(&fgWaiters, -1)
+}
+
+func (m *Manager) ReleaseRender() { <-m.sem }
+
+// WaitIdle lets foreground renders go first.
+func (m *Manager) WaitIdle() {
+	for atomic.LoadInt32(&fgWaiters) > 0 || len(m.sem) >= cap(m.sem) {
+		time.Sleep(50 * time.Millisecond)
+	}
 }

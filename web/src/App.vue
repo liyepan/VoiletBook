@@ -13,7 +13,7 @@ const mobileOpen = ref(false);
 const books = ref([]);
 const shelves = ref([]);
 const users = ref([]);
-const info = ref({ version: "0.3.2", total_books: 0, total_shelves: 0, webdav_configured: false });
+const info = ref({ version: "0.4.0", total_books: 0, total_shelves: 0, webdav_configured: false });
 const loading = ref(false);
 const search = ref("");
 
@@ -56,6 +56,7 @@ async function refresh() {
     if (isAdmin.value) {
       users.value = (await api("GET", "/api/admin/users")) || [];
       try { webdav.value = await api("GET", "/api/settings/webdav"); syncWebdavForm(); } catch {}
+      loadIndexStatus();
     } else {
       users.value = [];
       webdav.value = null;
@@ -360,6 +361,35 @@ async function testWebdav() {
     const r = await api("POST", "/api/settings/webdav/test", { url: wd.url.trim(), username: wd.username.trim(), password: wd.password, base_dir: wd.base_dir.trim() });
     wdOk.value = r.ok; wdMsg.value = r.message;
   } catch (e) { wdOk.value = false; wdMsg.value = e.message; }
+}
+
+const rebuild = ref({ running: false, total: 0, done: 0, failed: 0, failures: [] });
+const indexCounts = ref(null);
+let rebuildTimer = null;
+const rebuildPercent = computed(() => rebuild.value.total ? Math.round(rebuild.value.done / rebuild.value.total * 100) : (rebuild.value.running ? 0 : 100));
+async function loadIndexStatus() {
+  if (!isAdmin.value) return;
+  try {
+    const r = await api("GET", "/api/settings/index");
+    rebuild.value = r.rebuild || rebuild.value;
+    indexCounts.value = r.counts || null;
+    if (rebuild.value.running) scheduleRebuildPoll();
+  } catch {}
+}
+function scheduleRebuildPoll() {
+  clearTimeout(rebuildTimer);
+  rebuildTimer = setTimeout(async () => {
+    await loadIndexStatus();
+    if (rebuild.value.running) scheduleRebuildPoll();
+  }, 1000);
+}
+async function rebuildIndex() {
+  try {
+    const r = await api("POST", "/api/settings/index/rebuild");
+    rebuild.value = r.rebuild || rebuild.value;
+    indexCounts.value = r.counts || indexCounts.value;
+    scheduleRebuildPoll();
+  } catch (e) { toast(e.message); }
 }
 
 /* ---------- readers ---------- */
@@ -670,6 +700,25 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
           <div style="display:flex;gap:12px;margin-top:14px">
             <button class="btn outline" @click="testWebdav">测试连接</button>
             <button class="btn" @click="saveWebdav">保存配置</button>
+          </div>
+          <div class="rebuild-box">
+            <div class="rebuild-head">
+              <div>
+                <b>重建索引</b>
+                <p class="hint" style="margin:4px 0 0">重新解析本软件上传的书籍，保存目录和内容，之后打开更快。不会导入 WebDAV 里其他文件，也不会删除书籍或阅读记录。</p>
+              </div>
+              <button class="btn outline" :disabled="rebuild.running" @click="rebuildIndex">{{ rebuild.running ? "正在重建..." : "重建索引" }}</button>
+            </div>
+            <div v-if="rebuild.total || rebuild.running || indexCounts" class="rebuild-status">
+              <div class="bar"><i :style="{ width: rebuildPercent + '%' }"></i></div>
+              <p class="hint" style="margin:6px 0 0">
+                <template v-if="rebuild.total">已完成 {{ rebuild.done }} / {{ rebuild.total }}<template v-if="rebuild.failed">，失败 {{ rebuild.failed }}</template><template v-if="!rebuild.running">（已结束）</template></template>
+                <template v-if="indexCounts"> · 已索引 {{ indexCounts.ready || 0 }}，等待 {{ (indexCounts.pending || 0) + (indexCounts.indexing || 0) }}，失败 {{ indexCounts.failed || 0 }}</template>
+              </p>
+              <ul v-if="rebuild.failures && rebuild.failures.length" class="rebuild-failures">
+                <li v-for="(f, i) in rebuild.failures" :key="i">{{ f }}</li>
+              </ul>
+            </div>
           </div>
         </div>
 

@@ -22,13 +22,14 @@ import (
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/auth"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/config"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/db"
+	"git.linuxacme.com/liyepan/VoiletBook/server/internal/indexer"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/pdfpages"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/webdav"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 )
 
-const AppVersion = "0.3.2"
+const AppVersion = "0.4.0"
 
 type Server struct {
 	Cfg   *config.Config
@@ -36,11 +37,9 @@ type Server struct {
 	WebFS fs.FS
 	mux   *http.ServeMux
 
-	// OnWebDAVSaved, if set, is called after the WebDAV config is saved so the
-	// background scanner can re-index. It must not block.
-	OnWebDAVSaved func()
-
 	PDF *pdfpages.Manager
+
+	Index *indexer.Indexer
 }
 
 func NewServer(cfg *config.Config, store *db.Store, webFS fs.FS) *Server {
@@ -118,6 +117,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/settings/webdav", s.handleGetWebDAV)
 	s.mux.HandleFunc("PUT /api/settings/webdav", s.handleSaveWebDAV)
 	s.mux.HandleFunc("POST /api/settings/webdav/test", s.handleTestWebDAV)
+	s.mux.HandleFunc("POST /api/settings/index/rebuild", s.handleRebuildIndex)
+	s.mux.HandleFunc("GET /api/settings/index", s.handleIndexStatus)
+	s.mux.HandleFunc("GET /api/books/{id}/index", s.handleBookIndex)
 
 	// Built-in Web Readers (EPUB / PDF)
 	s.mux.HandleFunc("GET /reader/epub/{id}", s.handleEpubReaderPage)
@@ -585,7 +587,7 @@ func (s *Server) handleUploadBook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	randBuf := make([]byte, 8)
+	randBuf := make([]byte, 16)
 	_, _ = rand.Read(randBuf)
 	safeFile := fmt.Sprintf("books/%s.%s", hex.EncodeToString(randBuf), ext)
 
@@ -611,15 +613,15 @@ func (s *Server) handleUploadBook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "保存书籍元数据失败: "+err.Error())
 		return
 	}
-	if ext == "pdf" && s.PDF != nil {
-		// Seed the render cache from the upload temp file so the first open
-		// does not have to download the PDF back from WebDAV.
-		if fp, err := s.Store.BookFingerprint(book.ID); err == nil {
-			_ = tmp.Close()
-			if err := s.PDF.Seed(book.ID, fp, tmp.Name()); err != nil {
-				log.Printf("[WARN] PDF cache seed failed: %v", err)
-			}
+	// Index the book in the background from the local upload file, so the
+	// upload response does not wait and opening later does not need WebDAV.
+	if s.Index != nil {
+		_ = tmp.Close()
+		_ = s.Store.SetIndexStatus(book.ID, "pending", "")
+		if err := s.Index.KeepSource(book.ID, tmp.Name()); err != nil {
+			log.Printf("[WARN] keeping upload for indexing failed: %v", err)
 		}
+		s.Index.Enqueue(book.ID, false)
 	}
 	writeJSON(w, http.StatusCreated, book)
 }
@@ -641,6 +643,12 @@ func (s *Server) handleDeleteBook(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if s.Index != nil {
+		s.Index.Remove(id)
+	}
+	if s.PDF != nil {
+		s.PDF.RemoveBook(id)
 	}
 	// Best-effort delete on WebDAV
 	if wdClient, err := s.getWebDAVClient(); err == nil && wdPath != "" {
@@ -864,9 +872,6 @@ func (s *Server) handleSaveWebDAV(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	if s.OnWebDAVSaved != nil {
-		s.OnWebDAVSaved()
 	}
 	writeJSON(w, http.StatusOK, cfg)
 }

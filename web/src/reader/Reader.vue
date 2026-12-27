@@ -190,14 +190,45 @@ const underShift = ref(0);
 const shift = ref(0);
 const contentStyleShift = computed(() => shift.value);
 
+// Page counts per unit: measured when the unit has been laid out, otherwise
+// estimated from stored character counts so jumps and numbering agree without
+// laying out the whole book first.
+const measuredUnits = ref([]);
+function unitChars(i) {
+  if (format.value === "epub") return (units.value[i] && units.value[i].chars) || 0;
+  const u = units.value[i];
+  return u ? Math.max(0, u.end - u.start) : 0;
+}
+function charsPerPage() {
+  let chars = 0, pages = 0;
+  for (let i = 0; i < units.value.length; i++) {
+    if (measuredUnits.value[i] && unitPages.value[i]) {
+      chars += unitChars(i);
+      pages += unitPages.value[i];
+    }
+  }
+  if (pages > 0 && chars > 0) return chars / pages;
+  // Fallback before anything is measured: roughly fill the page.
+  const cols = Math.max(1, Math.floor(((pageW.value - padX.value * 2) || 600) / 18));
+  const rows = Math.max(1, Math.floor(((pageH.value - 80) || 700) / 34));
+  return cols * rows;
+}
+function displayUnitPages(i) {
+  if (measuredUnits.value[i] && unitPages.value[i]) return unitPages.value[i];
+  const c = unitChars(i);
+  if (!c) return unitPages.value[i] || 1;
+  return Math.max(1, Math.round(c / charsPerPage()));
+}
 const totalPages = computed(() => {
   if (format.value === "pdf") return manifest.value?.pages || 0;
-  return unitPages.value.reduce((a, b) => a + (b || 0), 0);
+  let n = 0;
+  for (let i = 0; i < units.value.length; i++) n += displayUnitPages(i);
+  return n;
 });
 const currentPage = computed(() => {
   if (format.value === "pdf") return unitIndex.value + 1;
   let p = 0;
-  for (let i = 0; i < unitIndex.value; i++) p += unitPages.value[i] || 0;
+  for (let i = 0; i < unitIndex.value; i++) p += displayUnitPages(i);
   return p + pageInUnit.value + 1;
 });
 const pageLabel = computed(() => `${currentPage.value} / ${totalPages.value || "…"}`);
@@ -233,8 +264,8 @@ function runeToIndex(str, runeOffset) {
 
 // ---------- PDF ----------
 function pdfWidth() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  return Math.round(pageW.value * dpr);
+  // Pages are pre-rendered on the server at one standard resolution.
+  return manifest.value?.render_width || 1400;
 }
 async function pdfImage(page) {
   const key = page + "@" + pdfWidth();
@@ -268,7 +299,11 @@ async function loadUnit(i) {
   let html = "";
   if (format.value === "epub") {
     const r = await getJSON(`/api/reader/${props.book.id}/epub/chapter/${i}?token=${encodeURIComponent(getToken())}`);
-    html = `<div class="epub-body">${r.html}</div>`;
+    // Stored chapter HTML has no user token; add the current user's token so
+    // images and other resources can be fetched.
+    const tok = encodeURIComponent(getToken());
+    const withTok = r.html.replace(/(src|href)="(\/api\/reader\/[^"]+)"/g, (m, a, u) => `${a}="${u}${u.includes("?") ? "&" : "?"}token=${tok}"`);
+    html = `<div class="epub-body">${withTok}</div>`;
     unitCache.set(i, { html, start: 0 });
   } else {
     const u = units.value[i];
@@ -423,6 +458,7 @@ async function showUnit(i, page, opts = {}) {
   const { pages } = layoutUnit(u.html);
   unitPages.value[i] = pages;
   unitPages.value = [...unitPages.value];
+  measuredUnits.value[i] = true;
   pageOffsets = [];
   for (let p = 0; p < pages; p++) {
     pageOffsets.push(format.value === "epub" ? epubCharAtPage(p) : offsetAtPage(p));
@@ -1108,6 +1144,7 @@ async function ensureUnitCounted(i) {
     const u = await loadUnit(i);
     const { pages } = layoutUnit(u.html);
     unitPages.value[i] = pages;
+    measuredUnits.value[i] = true;
     if (format.value === "epub") {
       const walker = document.createTreeWalker(measureHost, NodeFilter.SHOW_TEXT);
       let c = 0, node;
@@ -1133,9 +1170,13 @@ async function jumpPage() {
     await showUnit(target - 1, 0);
     return;
   }
+  // Use the same page counts that the page label shows. Units before the
+  // target are laid out only if still estimated, so the landing page matches
+  // the displayed numbering without waiting for the whole book.
   let acc = 0;
   for (let i = 0; i < units.value.length; i++) {
-    const pc = await ensureUnitCounted(i);
+    if (!measuredUnits.value[i]) await ensureUnitCounted(i);
+    const pc = displayUnitPages(i);
     if (n <= acc + pc || i === units.value.length - 1) {
       if (format.value === "epub") computeEpubBase(i);
       await showUnit(i, Math.min(pc - 1, Math.max(0, n - acc - 1)));
@@ -1154,6 +1195,7 @@ async function countAllUnits() {
       const u = await loadUnit(i);
       const { pages } = layoutUnit(u.html);
       unitPages.value[i] = pages;
+      measuredUnits.value[i] = true;
       if (format.value === "epub") {
         const walker = document.createTreeWalker(measureHost, NodeFilter.SHOW_TEXT);
         let c = 0, n;
@@ -1187,6 +1229,7 @@ async function onResize() {
       await showUnit(unitIndex.value, 0);
     } else {
       unitPages.value = units.value.map(() => null);
+      measuredUnits.value = units.value.map(() => false);
       if (format.value === "epub") computeEpubBase(unitIndex.value);
       await showUnit(unitIndex.value, 0, { offset: off, silent: true });
       countAllUnits();
@@ -1214,7 +1257,7 @@ onMounted(async () => {
       units.value = Array.from({ length: m.pages }, (_, i) => i);
       toc.value = (m.toc || []).map((t) => ({ title: t.title, page: t.page, level: t.level || 0 }));
     } else if (format.value === "epub") {
-      units.value = (m.chapters || []).map((c) => ({ index: c.index }));
+      units.value = (m.chapters || []).map((c) => ({ index: c.index, chars: c.chars || 0 }));
       toc.value = (m.toc || []).map((t) => ({ title: t.title, chapter: t.chapter, anchor: t.anchor, level: t.level || 0 }));
     } else if (format.value === "txt" || format.value === "md") {
       totalChars.value = m.total_chars || 0;
@@ -1243,6 +1286,7 @@ onMounted(async () => {
       throw new Error("该格式暂不支持在线阅读");
     }
     unitPages.value = units.value.map(() => null);
+    measuredUnits.value = units.value.map(() => false);
     loading.value = false;
     await nextTick();
     measure();

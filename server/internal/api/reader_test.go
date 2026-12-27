@@ -15,6 +15,7 @@ import (
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/api"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/config"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/db"
+	"git.linuxacme.com/liyepan/VoiletBook/server/internal/indexer"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/pdfpages"
 )
 
@@ -39,7 +40,9 @@ func setupReaderTestServer(t *testing.T) (*httptest.Server, *db.Store) {
 		t.Fatalf("EnsureAdmin: %v", err)
 	}
 	srv := api.NewServer(cfg, store, nil)
-	srv.PDF = pdfpages.New(filepath.Join(cfg.DBDir, "cache", "pdf"), 128<<20, 2)
+	srv.PDF = pdfpages.New(filepath.Join(cfg.DBDir, "cache", "pdf"), 0, 2)
+	srv.Index = indexer.New(store, filepath.Join(cfg.DBDir, "index"), srv.PDF, srv.FetchBookFile)
+	srv.Index.Start()
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, store

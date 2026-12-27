@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type Config struct {
@@ -18,7 +17,6 @@ type Config struct {
 	AdminPassword    string
 	AdminEmail       string
 	JWTSecret        string
-	ScanInterval     time.Duration
 	PDFCacheMaxBytes int64
 }
 
@@ -58,16 +56,8 @@ func Load() (*Config, error) {
 		}
 	}
 
-	scanInterval := 5 * time.Minute
-	if v := strings.TrimSpace(os.Getenv("WEBDAV_SCAN_INTERVAL")); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d >= 0 {
-			scanInterval = d
-		} else {
-			log.Printf("[WARN] invalid WEBDAV_SCAN_INTERVAL %q; using default %s", v, scanInterval)
-		}
-	}
-
-	pdfCache := int64(4) << 30
+	// Indexed PDF data is kept indefinitely unless a cap is set explicitly.
+	pdfCache := int64(0)
 	if v := strings.TrimSpace(os.Getenv("PDF_CACHE_MAX_MB")); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
 			pdfCache = n << 20
@@ -76,7 +66,6 @@ func Load() (*Config, error) {
 
 	return &Config{
 		PDFCacheMaxBytes: pdfCache,
-		ScanInterval:     scanInterval,
 		Port:             port,
 		DBDir:            dbDir,
 		AdminUsername:    strings.TrimSpace(adminUser),
