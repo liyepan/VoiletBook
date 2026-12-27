@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="VoiletBook">
+  <defs>
+    <linearGradient id="vb-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6B46E5"/>
+      <stop offset="1" stop-color="#4A2CB0"/>
+    </linearGradient>
+    <linearGradient id="vb-page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EEE9FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#vb-bg)"/>
+  <rect x="15" y="15" width="226" height="226" rx="52" fill="none" stroke="#C4B5FD" stroke-opacity="0.7" stroke-width="5"/>
+  <!-- open book: left and right pages -->
+  <path d="M128 92 C112 78 90 72 62 74 C56 74.4 52 79 52 85 L52 168 C52 174 57 178.6 63 178 C90 176 111 182 128 196 Z" fill="url(#vb-page)"/>
+  <path d="M128 92 C144 78 166 72 194 74 C200 74.4 204 79 204 85 L204 168 C204 174 199 178.6 193 178 C166 176 145 182 128 196 Z" fill="url(#vb-page)"/>
+  <!-- spine shadow -->
+  <path d="M128 92 L128 196" stroke="#4A2CB0" stroke-opacity="0.35" stroke-width="5" stroke-linecap="round"/>
+  <!-- text lines -->
+  <g stroke="#6B46E5" stroke-opacity="0.55" stroke-width="6" stroke-linecap="round">
+    <path d="M72 104 C86 103 100 106 110 112"/>
+    <path d="M72 126 C86 125 100 128 110 134"/>
+    <path d="M72 148 C86 147 100 150 110 156"/>
+    <path d="M146 112 C156 106 170 103 184 104"/>
+    <path d="M146 134 C156 128 170 125 184 126"/>
+  </g>
+  <!-- green accent dot -->
+  <circle cx="184" cy="152" r="15" fill="#34D399"/>
+</svg>

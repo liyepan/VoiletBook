@@ -27,13 +27,13 @@ import (
 	"golang.org/x/text/transform"
 )
 
-const AppVersion = "0.1.1"
+const AppVersion = "0.2.0"
 
 type Server struct {
-	Cfg      *config.Config
-	Store    *db.Store
-	WebFS    fs.FS
-	mux      *http.ServeMux
+	Cfg   *config.Config
+	Store *db.Store
+	WebFS fs.FS
+	mux   *http.ServeMux
 }
 
 func NewServer(cfg *config.Config, store *db.Store, webFS fs.FS) *Server {
@@ -805,49 +805,4 @@ func (s *Server) handleTestWebDAV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "WebDAV 连接成功，目录可读写"})
-}
-
-// --- Static Web UI ---
-
-func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
-	if s.WebFS == nil {
-		http.NotFound(w, r)
-		return
-	}
-	cleanPath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-	if cleanPath == "" || cleanPath == "." {
-		cleanPath = "index.html"
-	}
-	f, err := s.WebFS.Open(cleanPath)
-	if err != nil {
-		// SPA fallback to index.html for non-asset routes
-		if !strings.Contains(filepath.Base(cleanPath), ".") {
-			cleanPath = "index.html"
-			f, err = s.WebFS.Open(cleanPath)
-		}
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-	}
-	defer f.Close()
-	stat, err := f.Stat()
-	if err != nil || stat.IsDir() {
-		http.NotFound(w, r)
-		return
-	}
-	if ext := filepath.Ext(cleanPath); ext != "" {
-		if ct := mime.TypeByExtension(ext); ct != "" {
-			w.Header().Set("Content-Type", ct)
-		}
-	}
-	if strings.HasSuffix(cleanPath, ".wasm") {
-		w.Header().Set("Content-Type", "application/wasm")
-	}
-	if rs, ok := f.(io.ReadSeeker); ok {
-		http.ServeContent(w, r, stat.Name(), stat.ModTime(), rs)
-		return
-	}
-	data, _ := io.ReadAll(f)
-	http.ServeContent(w, r, stat.Name(), stat.ModTime(), bytes.NewReader(data))
 }
