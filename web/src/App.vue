@@ -13,7 +13,7 @@ const mobileOpen = ref(false);
 const books = ref([]);
 const shelves = ref([]);
 const users = ref([]);
-const info = ref({ version: "0.3.1", total_books: 0, total_shelves: 0, webdav_configured: false });
+const info = ref({ version: "0.3.2", total_books: 0, total_shelves: 0, webdav_configured: false });
 const loading = ref(false);
 const search = ref("");
 
@@ -209,16 +209,25 @@ async function confirmDeleteShelf() {
 /* ---------- upload ---------- */
 const uploadOpen = ref(false);
 const uploadQueue = ref([]);
-const uploadShelf = ref(null);
+const uploadShelf = ref("");
 const uploadBusy = ref(false);
 const uploadErr = ref("");
 const dragOver = ref(false);
 const fileInput = ref(null);
 let queueSeq = 0;
 const SUPPORTED_EXT = ["pdf", "epub", "txt", "md", "mobi", "azw3"];
+const LAST_UPLOAD_SHELF = "voiletbook_upload_shelf";
+function defaultUploadShelf() {
+  if (activeShelf.value && shelves.value.some((s) => s.id === activeShelf.value.id)) return String(activeShelf.value.id);
+  let saved = null;
+  try { saved = localStorage.getItem(LAST_UPLOAD_SHELF); } catch {}
+  if (saved === "") return "";
+  if (saved && shelves.value.some((s) => String(s.id) === saved)) return saved;
+  return "";
+}
 function openUpload() {
   uploadQueue.value = []; uploadErr.value = "";
-  uploadShelf.value = shelves.value[0]?.id ?? null;
+  uploadShelf.value = defaultUploadShelf();
   uploadOpen.value = true;
 }
 function addFiles(list) {
@@ -270,6 +279,7 @@ async function doUpload() {
     if (await uploadOne(item)) ok++;
   }
   uploadBusy.value = false;
+  if (ok) { try { localStorage.setItem(LAST_UPLOAD_SHELF, uploadShelf.value ? String(uploadShelf.value) : ""); } catch {} }
   await refresh();
   const failed = uploadQueue.value.filter((q) => q.status === "error").length;
   if (ok) toast(`已上传 ${ok} 本书`);
@@ -697,6 +707,13 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
       <div class="dialog upload-dialog">
         <h3>上传电子书</h3>
         <div class="body">
+          <div class="field upload-shelf">
+            <label for="upload-shelf">放入书架（本批全部）</label>
+            <select id="upload-shelf" class="input select" v-model="uploadShelf" :disabled="uploadBusy">
+              <option value="">未分类</option>
+              <option v-for="s in shelves" :key="s.id" :value="String(s.id)">{{ s.name }}</option>
+            </select>
+          </div>
           <div class="drop" :class="{ over: dragOver }" @click="fileInput.click()"
                @dragover.prevent="dragOver = true" @dragleave.prevent="dragOver = false" @drop.prevent="onDrop">
             <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
@@ -725,12 +742,6 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
                 <button v-if="q.status !== 'uploading' && q.status !== 'done'" class="icon-btn" title="移除" aria-label="移除" @click="removeQueued(q)">✕</button>
               </div>
               <div v-if="q.status === 'uploading' || q.status === 'done'" class="bar"><i :style="{ width: Math.round(q.progress * 100) + '%' }"></i></div>
-            </div>
-          </div>
-          <div class="field"><label>放入书架（全部）</label>
-            <div class="chips">
-              <button type="button" class="pick" :class="{ on: !uploadShelf }" @click="uploadShelf = null">未分类</button>
-              <button type="button" v-for="s in shelves" :key="s.id" class="pick" :class="{ on: uploadShelf === s.id }" @click="uploadShelf = s.id">{{ s.name }}</button>
             </div>
           </div>
           <p v-if="uploadErr" class="err">{{ uploadErr }}</p>

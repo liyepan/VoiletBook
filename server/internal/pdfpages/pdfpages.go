@@ -165,11 +165,24 @@ func touch(p string) {
 	_ = os.Chtimes(p, now, now)
 }
 
+func toolError(prefix string, err error, stderr string) error {
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		return fmt.Errorf("%s: %w", prefix, err)
+	}
+	if len(msg) > 500 {
+		msg = msg[:500]
+	}
+	return fmt.Errorf("%s: %w: %s", prefix, err, msg)
+}
+
 func pageCount(ctx context.Context, src string) (int, error) {
 	cmd := exec.CommandContext(ctx, "pdfinfo", src)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return 0, fmt.Errorf("无法读取 PDF 信息: %w", err)
+		return 0, toolError("无法读取 PDF 信息", err, stderr.String())
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		if strings.HasPrefix(line, "Pages:") {
