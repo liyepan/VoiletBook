@@ -235,11 +235,19 @@ const pageLabel = computed(() => `${currentPage.value} / ${totalPages.value || "
 const percent = ref(0);
 const statusText = computed(() => (loading.value ? "加载中" : ""));
 
-const canPrev = computed(() => currentPage.value > 1 || unitIndex.value > 0 || pageInUnit.value > 0);
+const canPrev = computed(() => {
+  if (format.value === "pdf") return unitIndex.value > 0;
+  return unitIndex.value > 0 || pageInUnit.value > 0;
+});
 const canNext = computed(() => {
   if (format.value === "pdf") return unitIndex.value + 1 < (manifest.value?.pages || 0);
   return pageInUnit.value + 1 < (unitPages.value[unitIndex.value] || 1) || unitIndex.value + 1 < units.value.length;
 });
+function canTurn(dir) {
+  if (dir > 0) return canNext.value;
+  if (dir < 0) return canPrev.value;
+  return false;
+}
 
 // ---------- helpers ----------
 function authHeaders() {
@@ -575,46 +583,57 @@ const sheetFlowStyle = computed(() => ({ transform: `translateX(${-sheetShift.va
 const underFlowStyle = computed(() => ({ transform: `translateX(${-underShift.value}px)` }));
 
 async function prepareUnder(dir) {
+  if (!canTurn(dir)) return false;
   const stride = colStride.value;
-  underImage.value = "";
-  sheetImage.value = "";
   if (format.value === "pdf") {
     const p = unitIndex.value + 1 + dir;
-    if (p < 1 || p > manifest.value.pages) return false;
+    if (p < 1 || p > (manifest.value?.pages || 0)) return false;
+    const img = await pdfImage(p);
     if (dir > 0) {
       sheetImage.value = currentImage.value;
-      underImage.value = await pdfImage(p);
+      underImage.value = img;
     } else {
-      sheetImage.value = await pdfImage(p);
+      sheetImage.value = img;
       underImage.value = currentImage.value;
     }
     return true;
   }
   if (dir > 0) {
-    sheetHtml.value = currentHtml.value;
-    sheetShift.value = shift.value;
+    let nextHtml, nextShift;
     if (pageInUnit.value + 1 < (unitPages.value[unitIndex.value] || 1)) {
-      underHtml.value = currentHtml.value;
-      underShift.value = (pageInUnit.value + 1) * stride;
+      nextHtml = currentHtml.value;
+      nextShift = (pageInUnit.value + 1) * stride;
     } else if (unitIndex.value + 1 < units.value.length) {
       const u = await loadUnit(unitIndex.value + 1);
-      underHtml.value = u.html;
-      underShift.value = 0;
+      nextHtml = u.html;
+      nextShift = 0;
     } else return false;
+    sheetImage.value = "";
+    underImage.value = "";
+    sheetHtml.value = currentHtml.value;
+    sheetShift.value = shift.value;
+    underHtml.value = nextHtml;
+    underShift.value = nextShift;
   } else {
-    underHtml.value = currentHtml.value;
-    underShift.value = shift.value;
+    let prevHtml, prevShift;
     if (pageInUnit.value > 0) {
-      sheetHtml.value = currentHtml.value;
-      sheetShift.value = (pageInUnit.value - 1) * stride;
+      prevHtml = currentHtml.value;
+      prevShift = (pageInUnit.value - 1) * stride;
     } else if (unitIndex.value > 0) {
       const u = await loadUnit(unitIndex.value - 1);
       const { pages } = layoutUnit(u.html);
       unitPages.value[unitIndex.value - 1] = pages;
-      sheetHtml.value = u.html;
-      sheetShift.value = (pages - 1) * stride;
+      measuredUnits.value[unitIndex.value - 1] = true;
+      prevHtml = u.html;
+      prevShift = (pages - 1) * stride;
       layoutUnit(currentHtml.value);
     } else return false;
+    sheetImage.value = "";
+    underImage.value = "";
+    underHtml.value = currentHtml.value;
+    underShift.value = shift.value;
+    sheetHtml.value = prevHtml;
+    sheetShift.value = prevShift;
   }
   return true;
 }
@@ -811,7 +830,7 @@ function setProgress(t) {
 }
 
 async function turn(dir) {
-  if (animating.value || loading.value || error.value || drag) return;
+  if (animating.value || loading.value || error.value || drag || !canTurn(dir)) return;
   animating.value = true;
   try {
     const ok = await prepareUnder(dir);
@@ -835,7 +854,8 @@ async function turn(dir) {
 }
 
 function syncSheet() {
-  sheetImage.value = currentImage.value;
+  sheetImage.value = format.value === "pdf" ? currentImage.value : "";
+  underImage.value = "";
   sheetHtml.value = currentHtml.value;
   sheetShift.value = shift.value;
 }
@@ -874,12 +894,12 @@ function pagePoint(e) {
 }
 
 function onPointerDown(e) {
-  if (animating.value || loading.value || error.value) return;
+  if (animating.value || loading.value || error.value || drag) return;
   if (e.pointerType === "mouse" && e.button !== 0) return;
   const pt = pagePoint(e);
   drag = {
     x: e.clientX, y: e.clientY, t: performance.now(), dir: 0, active: false,
-    id: e.pointerId, preparing: false, released: false, cancelled: false,
+    id: e.pointerId, preparing: false, released: false, cancelled: false, moved: false,
     px: pt.x, py: pt.y, lastX: e.clientX, lastT: performance.now(), vx: 0,
     seq: ++dragSeq, cornerTop: pt.y < pageH.value * 0.35,
   };
@@ -903,7 +923,7 @@ function updateDragCurl(d, e) {
 }
 
 function onPointerMove(e) {
-  if (!drag || animating.value) return;
+  if (!drag || animating.value || e.pointerId !== drag.id) return;
   const d = drag;
   const now = performance.now();
   const dt = Math.max(1, now - d.lastT);
@@ -915,25 +935,36 @@ function onPointerMove(e) {
   if (!d.active) {
     if (d.preparing) return;
     if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 0.5) return;
+    d.moved = true;
     const dir = dx < 0 ? 1 : -1;
+    if (!canTurn(dir)) return;
     d.preparing = true;
     d.dir = dir;
     cornerTop.value = d.cornerTop;
     prepareUnder(dir).then((ok) => {
       if (!drag || drag.seq !== d.seq) {
         // released or cancelled while preparing
-        if (d.released && !d.cancelled && ok) {
+        if (d.released && !d.cancelled && ok && !animating.value && d.seq === dragSeq && canTurn(d.dir)) {
           finishDrag(d, true);
+        } else if (!animating.value) {
+          syncSheet();
         }
         return;
       }
       d.preparing = false;
-      if (!ok) { drag = null; return; }
+      if (!ok || !canTurn(dir)) {
+        drag = null;
+        syncSheet();
+        return;
+      }
       d.active = true;
       turning.value = true;
       turnDir.value = dir;
       try { stage.value.setPointerCapture(d.id); } catch {}
       updateDragCurl(d, e);
+    }, () => {
+      if (drag && drag.seq === d.seq) drag = null;
+      if (!animating.value) syncSheet();
     });
     return;
   }
@@ -971,7 +1002,7 @@ async function finishDrag(d, releasedDuringPrepare) {
 }
 
 async function onPointerUp(e) {
-  if (!drag) return;
+  if (!drag || e.pointerId !== drag.id) return;
   const d = drag;
   const cancelled = e.type === "pointercancel";
   if (d.preparing && !d.active) {
@@ -993,6 +1024,7 @@ async function onPointerUp(e) {
     return;
   }
   if (!d.active) {
+    if (d.moved) return;
     const rect = stage.value.getBoundingClientRect();
     const x = e.clientX - rect.left;
     if (x < rect.width * 0.3) turn(-1);
