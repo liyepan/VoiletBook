@@ -28,7 +28,7 @@ import (
 	"golang.org/x/text/transform"
 )
 
-const AppVersion = "0.3.0"
+const AppVersion = "0.3.1"
 
 type Server struct {
 	Cfg   *config.Config
@@ -610,6 +610,16 @@ func (s *Server) handleUploadBook(w http.ResponseWriter, r *http.Request) {
 		_ = wdClient.Delete(context.Background(), safeFile)
 		writeErr(w, http.StatusInternalServerError, "保存书籍元数据失败: "+err.Error())
 		return
+	}
+	if ext == "pdf" && s.PDF != nil {
+		// Seed the render cache from the upload temp file so the first open
+		// does not have to download the PDF back from WebDAV.
+		if fp, err := s.Store.BookFingerprint(book.ID); err == nil {
+			_ = tmp.Close()
+			if err := s.PDF.Seed(book.ID, fp, tmp.Name()); err != nil {
+				log.Printf("[WARN] PDF cache seed failed: %v", err)
+			}
+		}
 	}
 	writeJSON(w, http.StatusCreated, book)
 }

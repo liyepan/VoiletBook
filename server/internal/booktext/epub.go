@@ -332,27 +332,7 @@ func (e *Epub) ChapterHTML(i int, rewriteImg func(zipPath string) string) (strin
 	if err != nil {
 		return "", err
 	}
-	s := string(data)
-	if m := reBody.FindStringSubmatch(s); m != nil {
-		s = m[1]
-	}
-	s = reScript.ReplaceAllString(s, "")
-	s = reOnAttr.ReplaceAllString(s, "")
-	s = reJSURL.ReplaceAllString(s, `$1="#"`)
-	dir := path.Dir(href)
-	rewrite := func(re *regexp.Regexp) {
-		s = re.ReplaceAllStringFunc(s, func(m string) string {
-			sub := re.FindStringSubmatch(m)
-			src := sub[3]
-			if strings.HasPrefix(src, "data:") || strings.Contains(src, "://") {
-				return m
-			}
-			return sub[1] + sub[2] + rewriteImg(resolveIn(dir, src)) + sub[4]
-		})
-	}
-	rewrite(reImgSrc)
-	rewrite(reSVGImage)
-	return s, nil
+	return SanitizeChapter(data, href, rewriteImg), nil
 }
 
 // Resource returns a file inside the EPUB (images, css).

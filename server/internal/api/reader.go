@@ -1,15 +1,18 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/booktext"
@@ -50,7 +53,10 @@ func (s *Server) downloadToFile(r *http.Request, book *db.Book, dst string) erro
 	if err != nil {
 		return err
 	}
-	resp, err := client.Open(r.Context(), book.WebDAVPath, "")
+	// Independent of the browser request so a disconnect does not abort it.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	defer cancel()
+	resp, err := client.Open(ctx, book.WebDAVPath, "")
 	if err != nil {
 		return err
 	}
@@ -216,6 +222,8 @@ func (s *Server) handleReaderManifest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out["pages"] = doc.Pages
+		out["page_width"] = doc.Width
+		out["page_height"] = doc.Height
 		if doc.TOC == nil {
 			out["toc"] = []pdfpages.TOCItem{}
 		} else {
@@ -357,9 +365,38 @@ func (s *Server) handleReaderEpubResource(w http.ResponseWriter, r *http.Request
 		http.NotFound(w, r)
 		return
 	}
+	name := strings.ToLower(r.PathValue("path"))
+	ext := path.Ext(name)
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif":
+		// raster images: serve as detected
+	case ".svg":
+		clean := booktext.SanitizeSVG(data)
+		if clean == nil {
+			http.NotFound(w, r)
+			return
+		}
+		data = clean
+		mt = "image/svg+xml"
+	case ".css":
+		mt = "text/css; charset=utf-8"
+	case ".ttf", ".otf", ".woff", ".woff2":
+		mt = "font/" + strings.TrimPrefix(ext, ".")
+	default:
+		// Never serve HTML, XHTML, scripts or unknown types as active content
+		// on the app origin.
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		_, _ = w.Write(data)
+		return
+	}
 	w.Header().Set("Content-Type", mt)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Even if opened directly, nothing in the resource may run or load.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; sandbox")
 	_, _ = w.Write(data)
 }
 

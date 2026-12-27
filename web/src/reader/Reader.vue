@@ -22,14 +22,44 @@
       <template v-else>
         <div class="vr-book" :style="pageBoxStyle">
           <div class="vr-page vr-under">
-            <div class="vr-content" :style="contentStyle"><img v-if="underImage" :src="underImage" class="vr-img" draggable="false" alt="" /><div v-else class="vr-flow" :style="flowStyle" v-html="underHtml"></div></div>
+            <div class="vr-content" :style="contentStyle"><img v-if="underImage" :src="underImage" class="vr-img" draggable="false" alt="" /><div v-else class="vr-flow" :style="[flowStyle, underFlowStyle]" v-html="underHtml"></div></div>
           </div>
+          <svg v-if="turning && curlGeom.foldA" class="vr-fx vr-fx-shadow" :viewBox="`0 0 ${pageW} ${pageH}`" aria-hidden="true">
+            <defs>
+              <linearGradient id="vrShadowGrad" gradientUnits="userSpaceOnUse" :x1="shadowGrad.x1" :y1="shadowGrad.y1" :x2="shadowGrad.x2" :y2="shadowGrad.y2">
+                <stop offset="0" stop-color="#000" stop-opacity="0.38" />
+                <stop offset="0.35" stop-color="#000" stop-opacity="0.16" />
+                <stop offset="1" stop-color="#000" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <polygon :points="foldedPoints" fill="url(#vrShadowGrad)" />
+          </svg>
           <div class="vr-page vr-current" :style="currentStyle">
-            <div class="vr-content" :style="contentStyle"><img v-if="currentImage" :src="currentImage" class="vr-img" draggable="false" alt="" /><div v-else class="vr-flow" :style="flowStyle" v-html="currentHtml"></div></div>
-            <div class="vr-shade" :style="shadeStyle"></div>
+            <div class="vr-content" :style="contentStyle"><img v-if="sheetImage" :src="sheetImage" class="vr-img" draggable="false" alt="" /><div v-else class="vr-flow" :style="[flowStyle, sheetFlowStyle]" v-html="sheetHtml"></div></div>
           </div>
-          <div v-if="turning" class="vr-flap" :style="flapStyle"></div>
-          <div v-if="turning" class="vr-cast" :style="castStyle"></div>
+          <div v-if="turning" class="vr-flap" :style="flapStyle">
+            <div class="vr-flap-inner">
+              <div class="vr-content" :style="contentStyle"><img v-if="sheetImage" :src="sheetImage" class="vr-img" draggable="false" alt="" /><div v-else class="vr-flow" :style="[flowStyle, sheetFlowStyle]" v-html="sheetHtml"></div></div>
+            </div>
+          </div>
+          <svg v-if="turning && curlGeom.foldA" class="vr-fx vr-fx-flap" :viewBox="`0 0 ${pageW} ${pageH}`" aria-hidden="true">
+            <defs>
+              <linearGradient id="vrFlapGrad" gradientUnits="userSpaceOnUse" :x1="flapGrad.x1" :y1="flapGrad.y1" :x2="flapGrad.x2" :y2="flapGrad.y2">
+                <stop offset="0" stop-color="#ffffff" stop-opacity="0.85" />
+                <stop offset="0.08" stop-color="#ffffff" stop-opacity="0.35" />
+                <stop offset="0.45" stop-color="#000000" stop-opacity="0.05" />
+                <stop offset="0.8" stop-color="#000000" stop-opacity="0.16" />
+                <stop offset="1" stop-color="#000000" stop-opacity="0.05" />
+              </linearGradient>
+              <linearGradient id="vrEdgeGrad" gradientUnits="userSpaceOnUse" :x1="flapGrad.x1" :y1="flapGrad.y1" :x2="flapGrad.x2" :y2="flapGrad.y2">
+                <stop offset="0" stop-color="#000" stop-opacity="0" />
+                <stop offset="1" stop-color="#000" stop-opacity="0.22" />
+              </linearGradient>
+            </defs>
+            <polygon :points="flapPoints" fill="url(#vrFlapGrad)" />
+            <polyline :points="foldLinePoints" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="2" />
+            <polyline :points="foldLinePoints" fill="none" stroke="rgba(60,45,30,0.28)" stroke-width="1" transform="translate(0,0)" />
+          </svg>
         </div>
       </template>
     </div>
@@ -65,6 +95,9 @@
             </button>
           </div>
         </div>
+        <div class="vr-themes" role="radiogroup" aria-label="阅读主题">
+          <button v-for="t in themes" :key="t.id" class="vr-theme" :class="['th-' + t.id, { on: theme === t.id }]" role="radio" :aria-checked="theme === t.id" @click="setTheme(t.id)">{{ t.label }}</button>
+        </div>
       </aside>
     </transition>
     <div v-if="sidebar" class="vr-side-backdrop" @click="sidebar = false"></div>
@@ -86,6 +119,12 @@ const tocEl = ref(null);
 const loading = ref(true);
 const error = ref("");
 const theme = ref(localStorage.getItem("voiletbook_reader_theme") || "paper");
+const themes = [{ id: "paper", label: "纸张" }, { id: "sepia", label: "护眼" }, { id: "night", label: "夜间" }];
+if (!themes.some((t) => t.id === theme.value)) theme.value = "paper";
+function setTheme(id) {
+  theme.value = id;
+  try { localStorage.setItem("voiletbook_reader_theme", id); } catch {}
+}
 const sidebar = ref(false);
 const manifest = shallowRef(null);
 const format = computed(() => (props.book.format || "").toLowerCase());
@@ -109,7 +148,7 @@ const flowStyle = computed(() => ({
 const pageBoxStyle = computed(() => ({ width: pageW.value + "px", height: pageH.value + "px" }));
 const contentStyle = computed(() => (
   format.value === "pdf"
-    ? { top: "12px", right: "12px", bottom: "12px", left: "12px" }
+    ? { top: "0px", right: "0px", bottom: "0px", left: "0px" }
     : { top: padY.value + "px", right: padX.value + "px", bottom: padY.value + "px", left: padX.value + "px" }
 ));
 
@@ -120,6 +159,16 @@ function measure() {
   const mobile = W < 700;
   pageW.value = Math.max(240, Math.min(W - (mobile ? 0 : 32), 980));
   pageH.value = Math.max(240, H - (mobile ? 0 : 20));
+  // PDF: size the page box to the PDF page's aspect ratio so the curl folds
+  // the actual page instead of empty side margins.
+  const pw = manifest.value?.page_width, ph = manifest.value?.page_height;
+  if (format.value === "pdf" && pw > 0 && ph > 0) {
+    const availW = Math.max(200, W - (mobile ? 0 : 32));
+    const availH = Math.max(200, H - (mobile ? 0 : 20));
+    const scale = Math.min(availW / pw, availH / ph);
+    pageW.value = Math.round(pw * scale);
+    pageH.value = Math.round(ph * scale);
+  }
   padX.value = mobile ? 20 : 48;
   padY.value = mobile ? 18 : 36;
 }
@@ -365,6 +414,7 @@ async function showUnit(i, page, opts = {}) {
     updatePercent();
     currentImage.value = await pdfImage(i + 1);
     currentHtml.value = "";
+    syncSheet();
     prefetchPdf(i + 1);
     if (!opts.silent) scheduleSave();
     return;
@@ -389,6 +439,7 @@ async function showUnit(i, page, opts = {}) {
   currentImage.value = "";
   shift.value = page * colStride.value;
   applyShift();
+  syncSheet();
   updatePercent();
   if (!opts.silent) scheduleSave();
 }
@@ -412,6 +463,7 @@ async function showPageInUnit(page) {
   shift.value = page * colStride.value;
   await nextTick();
   setFlowShift(".vr-current .vr-flow", shift.value);
+  syncSheet();
   updatePercent();
   scheduleSave();
 }
@@ -477,17 +529,34 @@ async function goPrev() {
   }
 }
 
-// Prepare the page underneath during a turn.
+// Prepare the pages involved in a turn.
+// Forward: the sheet being folded is the current page, underneath is the next page.
+// Backward: the sheet being unfolded is the previous page, underneath is the current page.
+const sheetImage = ref("");
+const sheetHtml = ref("");
+const sheetShift = ref(0);
+const sheetFlowStyle = computed(() => ({ transform: `translateX(${-sheetShift.value}px)` }));
+const underFlowStyle = computed(() => ({ transform: `translateX(${-underShift.value}px)` }));
+
 async function prepareUnder(dir) {
   const stride = colStride.value;
   underImage.value = "";
+  sheetImage.value = "";
   if (format.value === "pdf") {
     const p = unitIndex.value + 1 + dir;
     if (p < 1 || p > manifest.value.pages) return false;
-    underImage.value = await pdfImage(p);
+    if (dir > 0) {
+      sheetImage.value = currentImage.value;
+      underImage.value = await pdfImage(p);
+    } else {
+      sheetImage.value = await pdfImage(p);
+      underImage.value = currentImage.value;
+    }
     return true;
   }
   if (dir > 0) {
+    sheetHtml.value = currentHtml.value;
+    sheetShift.value = shift.value;
     if (pageInUnit.value + 1 < (unitPages.value[unitIndex.value] || 1)) {
       underHtml.value = currentHtml.value;
       underShift.value = (pageInUnit.value + 1) * stride;
@@ -497,81 +566,242 @@ async function prepareUnder(dir) {
       underShift.value = 0;
     } else return false;
   } else {
+    underHtml.value = currentHtml.value;
+    underShift.value = shift.value;
     if (pageInUnit.value > 0) {
-      underHtml.value = currentHtml.value;
-      underShift.value = (pageInUnit.value - 1) * stride;
+      sheetHtml.value = currentHtml.value;
+      sheetShift.value = (pageInUnit.value - 1) * stride;
     } else if (unitIndex.value > 0) {
       const u = await loadUnit(unitIndex.value - 1);
       const { pages } = layoutUnit(u.html);
       unitPages.value[unitIndex.value - 1] = pages;
-      underHtml.value = u.html;
-      underShift.value = (pages - 1) * stride;
-      // restore measurement of current unit
+      sheetHtml.value = u.html;
+      sheetShift.value = (pages - 1) * stride;
       layoutUnit(currentHtml.value);
     } else return false;
   }
-  await nextTick();
-  setFlowShift(".vr-under .vr-flow", underShift.value);
-  setFlowShift(".vr-current .vr-flow", shift.value);
   return true;
 }
 
-// ---------- page turn animation ----------
+// ---------- page curl ----------
+// The fold is the perpendicular bisector of the segment from the dragged corner C
+// to the point P where that corner has been moved. The sheet is clipped to the
+// side of the fold away from C; the flap is the folded part reflected across the
+// fold line, drawn as the opaque back of the paper with a faint mirrored imprint.
 const turning = ref(false);
 const turnDir = ref(1);
-const turnProgress = ref(0); // 0..1
+const turnProgress = ref(0);
 const animating = ref(false);
+const cornerTop = ref(false);
+const curlP = ref({ x: 0, y: 0 });
+
+function cornerPoint() {
+  return { x: pageW.value, y: cornerTop.value ? 0 : pageH.value };
+}
+
+// Keep P so that the fold stays on the page and the corner never crosses the spine.
+function constrainP(p) {
+  const W = pageW.value, H = pageH.value;
+  const C = cornerPoint();
+  let x = p.x, y = p.y;
+  // corner cannot go beyond the left edge by more than the page width
+  const dx = x - C.x, dy = y - C.y;
+  const d = Math.hypot(dx, dy);
+  const maxD = 2 * W;
+  if (d > maxD) { x = C.x + dx * maxD / d; y = C.y + dy * maxD / d; }
+  // keep the other corner of the same edge from being pulled impossibly
+  const other = { x: W, y: cornerTop.value ? H : 0 };
+  const d2 = Math.hypot(x - other.x, y - other.y);
+  if (d2 > 2 * H) {
+    // pull back toward the circle around the other corner... skip, rare
+  }
+  return { x, y };
+}
+
+function lineClip(poly, M, N, keepFoldedSide) {
+  // keep points where (X-M)·N >= 0 for folded side, <= 0 otherwise
+  const side = (pt) => {
+    const v = (pt.x - M.x) * N.x + (pt.y - M.y) * N.y;
+    return keepFoldedSide ? v : -v;
+  };
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const A = poly[i], B = poly[(i + 1) % poly.length];
+    const sa = side(A), sb = side(B);
+    if (sa >= -1e-6) out.push(A);
+    if ((sa > 1e-6 && sb < -1e-6) || (sa < -1e-6 && sb > 1e-6)) {
+      const t = sa / (sa - sb);
+      out.push({ x: A.x + (B.x - A.x) * t, y: A.y + (B.y - A.y) * t });
+    }
+  }
+  return out;
+}
+
+function polyCss(poly) {
+  if (!poly.length) return "polygon(0 0, 0 0, 0 0)";
+  return "polygon(" + poly.map((p) => `${p.x.toFixed(2)}px ${p.y.toFixed(2)}px`).join(", ") + ")";
+}
+
+const curlGeom = computed(() => {
+  const W = pageW.value, H = pageH.value;
+  const C = cornerPoint();
+  const P = curlP.value;
+  const rect = [{ x: 0, y: 0 }, { x: W, y: 0 }, { x: W, y: H }, { x: 0, y: H }];
+  let Nx = C.x - P.x, Ny = C.y - P.y;
+  const len = Math.hypot(Nx, Ny);
+  if (len < 0.5) {
+    return { remaining: rect, folded: [], matrix: "", m: null, foldA: null, foldB: null, nx: 1, ny: 0, amount: 0 };
+  }
+  const M = { x: (C.x + P.x) / 2, y: (C.y + P.y) / 2 };
+  const N = { x: Nx, y: Ny };
+  const folded = lineClip(rect, M, N, true);
+  const remaining = lineClip(rect, M, N, false);
+  const nx = Nx / len, ny = Ny / len;
+  // reflection across the fold line (through M, normal n)
+  const a = 1 - 2 * nx * nx;
+  const b = -2 * nx * ny;
+  const d = 1 - 2 * ny * ny;
+  const k = nx * M.x + ny * M.y;
+  const e = 2 * nx * k;
+  const f = 2 * ny * k;
+  // fold segment: intersections of the fold line with rect edges
+  const hits = [];
+  const edges = [[rect[0], rect[1]], [rect[1], rect[2]], [rect[2], rect[3]], [rect[3], rect[0]]];
+  for (const [A, B] of edges) {
+    const sa = (A.x - M.x) * N.x + (A.y - M.y) * N.y;
+    const sb = (B.x - M.x) * N.x + (B.y - M.y) * N.y;
+    if ((sa >= 0 && sb < 0) || (sa < 0 && sb >= 0)) {
+      const t = sa / (sa - sb);
+      hits.push({ x: A.x + (B.x - A.x) * t, y: A.y + (B.y - A.y) * t });
+    }
+  }
+  return {
+    remaining, folded,
+    matrix: `matrix(${a}, ${b}, ${b}, ${d}, ${e}, ${f})`,
+    m: [a, b, b, d, e, f],
+    foldA: hits[0] || null, foldB: hits[1] || null,
+    nx, ny, amount: Math.min(1, len / (W * 0.6)),
+  };
+});
 
 const currentStyle = computed(() => {
   if (!turning.value) return {};
-  const p = turnProgress.value;
-  if (turnDir.value > 0) {
-    // Forward: peel current page from right to left, revealing next page underneath on the right.
-    return { clipPath: `inset(0 ${p * 100}% 0 0)` };
-  }
-  // Backward: pull previous page in from left to right, covering current page from the left.
-  return { clipPath: `inset(0 0 0 ${p * 100}%)` };
+  return { clipPath: polyCss(curlGeom.value.remaining) };
 });
+
+function reflectPt(p, g) {
+  const m = g.m;
+  if (!m) return p;
+  return { x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] };
+}
 const flapStyle = computed(() => {
-  const p = turnProgress.value;
-  const w = pageW.value;
-  const fold = turnDir.value > 0 ? w * (1 - p) : w * p;
-  const flapW = Math.min(w * 0.45, Math.max(22, w * 0.16 * Math.sin(Math.PI * p) + 18));
-  const left = fold - flapW;
+  const g = curlGeom.value;
+  const poly = g.folded.map((p) => reflectPt(p, g));
   return {
-    width: flapW + "px",
-    transform: `translateX(${left}px)`,
-    background: "linear-gradient(90deg, rgba(0,0,0,.16), rgba(255,255,255,.55) 38%, rgba(0,0,0,.08))",
+    // clip-path is applied before the transform, so clip to the unreflected
+    // folded region; the reflection then lays it onto the folded-over side.
+    clipPath: polyCss(g.folded),
+    transform: g.matrix || "none",
+    transformOrigin: "0 0",
   };
 });
-const shadeStyle = computed(() => {
-  if (!turning.value) return { opacity: 0 };
-  return { opacity: 0.22 * Math.sin(Math.PI * turnProgress.value) };
+const foldedPoints = computed(() => curlGeom.value.folded.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "));
+const flapPoints = computed(() => curlGeom.value.folded.map((p) => reflectPt(p, curlGeom.value)).map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "));
+const foldLinePoints = computed(() => {
+  const g = curlGeom.value;
+  if (!g.foldA || !g.foldB) return "";
+  return `${g.foldA.x.toFixed(1)},${g.foldA.y.toFixed(1)} ${g.foldB.x.toFixed(1)},${g.foldB.y.toFixed(1)}`;
 });
-const castStyle = computed(() => {
-  const p = turnProgress.value;
-  const w = pageW.value;
-  const fold = turnDir.value > 0 ? w * (1 - p) : w * p;
+function foldMid(g) {
+  return { x: (g.foldA.x + g.foldB.x) / 2, y: (g.foldA.y + g.foldB.y) / 2 };
+}
+// Shadow gradient starts on the fold and fades into the revealed page (the folded side, direction +n).
+const shadowGrad = computed(() => {
+  const g = curlGeom.value;
+  if (!g.foldA) return { x1: 0, y1: 0, x2: 1, y2: 0 };
+  const m = foldMid(g);
+  const len = Math.min(140, Math.max(50, pageW.value * 0.16));
+  return { x1: m.x, y1: m.y, x2: m.x + g.nx * len, y2: m.y + g.ny * len };
+});
+// Flap shading starts at the fold and goes across the flap, toward the reflected corner (-n side).
+const flapGrad = computed(() => {
+  const g = curlGeom.value;
+  if (!g.foldA) return { x1: 0, y1: 0, x2: 1, y2: 0 };
+  const m = foldMid(g);
+  const rp = reflectPt(cornerPoint(), g);
+  const dist = Math.max(40, Math.abs((rp.x - m.x) * g.nx + (rp.y - m.y) * g.ny));
+  return { x1: m.x, y1: m.y, x2: m.x - g.nx * dist, y2: m.y - g.ny * dist };
+});
+const flapInnerStyle = computed(() => ({}));
+const flapTintStyle = computed(() => {
+  // highlight near the fold: gradient along the normal, bright close to the fold line
+  const g = curlGeom.value;
+  const ang = Math.atan2(g.nx, -g.ny) * 180 / Math.PI; // direction
+  void ang;
+  return {};
+});
+
+const shadowStyle = computed(() => {
+  const g = curlGeom.value;
+  if (!g.foldA || !g.foldB) return { opacity: 0 };
+  // Shadow on the revealed (folded-away) area, fading away from the fold.
+  // Build a gradient whose direction is the normal pointing to the revealed side (-n).
+  const dx = -g.nx, dy = -g.ny;
+  const deg = Math.atan2(dx, -dy) * 180 / Math.PI;
+  const strength = 0.32 * Math.sin(Math.PI * Math.min(1, g.amount));
   return {
-    transform: `translateX(${fold}px)`,
-    background: "linear-gradient(90deg, rgba(0,0,0,.28), transparent)",
+    clipPath: polyCss(g.folded),
+    background: `linear-gradient(${deg}deg, rgba(0,0,0,${strength.toFixed(3)}), rgba(0,0,0,0) 90px)`,
+    // gradient origin: hard to anchor; use background position via fold midpoint
+    opacity: 1,
   };
 });
 
+// Position of the curl during a programmatic turn.
+function animPoint(t, dir) {
+  const W = pageW.value, H = pageH.value;
+  const C = cornerPoint();
+  // t: 0 = flat at corner, 1 = fully turned
+  const k = dir > 0 ? t : 1 - t;
+  const px = C.x - k * W * 1.85;
+  const lift = Math.sin(Math.PI * k) * H * 0.38;
+  const py = cornerTop.value ? C.y + lift : C.y - lift;
+  return { x: px, y: py };
+}
+
+function setProgress(t) {
+  turnProgress.value = t;
+  curlP.value = constrainP(animPoint(t, turnDir.value));
+}
+
 async function turn(dir) {
-  if (animating.value || loading.value || error.value) return;
+  if (animating.value || loading.value || error.value || drag) return;
   animating.value = true;
   try {
     const ok = await prepareUnder(dir);
     if (!ok) return;
-    turning.value = true;
     turnDir.value = dir;
-    await animate(0, 1, 420);
+    cornerTop.value = false;
+    turning.value = true;
+    if (dir > 0) {
+      setProgress(0);
+      await animate(0, 1, 620);
+    } else {
+      setProgress(0);
+      await animate(0, 1, 620);
+    }
     await finishTurn(dir);
   } finally {
     turning.value = false;
     animating.value = false;
+    syncSheet();
   }
+}
+
+function syncSheet() {
+  sheetImage.value = currentImage.value;
+  sheetHtml.value = currentHtml.value;
+  sheetShift.value = shift.value;
 }
 
 function animate(from, to, ms) {
@@ -579,12 +809,12 @@ function animate(from, to, ms) {
     const t0 = performance.now();
     const step = (t) => {
       const k = Math.min(1, (t - t0) / ms);
-      const e = 1 - Math.pow(1 - k, 3);
-      turnProgress.value = from + (to - from) * e;
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      setProgress(from + (to - from) * e);
       if (k < 1) requestAnimationFrame(step);
       else resolve();
     };
-    turnProgress.value = from;
+    setProgress(from);
     requestAnimationFrame(step);
   });
 }
@@ -594,39 +824,139 @@ async function finishTurn(dir) {
   else await goPrev();
   await nextTick();
   setFlowShift(".vr-current .vr-flow", shift.value);
+  syncSheet();
 }
 
 // pointer / swipe
 let drag = null;
+let dragSeq = 0;
+
+function pagePoint(e) {
+  const book = stage.value.querySelector(".vr-book");
+  const r = (book || stage.value).getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+
 function onPointerDown(e) {
   if (animating.value || loading.value || error.value) return;
   if (e.pointerType === "mouse" && e.button !== 0) return;
-  drag = { x: e.clientX, y: e.clientY, t: performance.now(), dir: 0, active: false, id: e.pointerId };
+  const pt = pagePoint(e);
+  drag = {
+    x: e.clientX, y: e.clientY, t: performance.now(), dir: 0, active: false,
+    id: e.pointerId, preparing: false, released: false, cancelled: false,
+    px: pt.x, py: pt.y, lastX: e.clientX, lastT: performance.now(), vx: 0,
+    seq: ++dragSeq, cornerTop: pt.y < pageH.value * 0.35,
+  };
 }
-async function onPointerMove(e) {
-  if (!drag || animating.value) return;
-  const dx = e.clientX - drag.x;
-  const dy = e.clientY - drag.y;
-  if (!drag.active) {
-    if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy)) return;
-    const dir = dx < 0 ? 1 : -1;
-    const ok = await prepareUnder(dir);
-    if (!ok) { drag = null; return; }
-    drag.dir = dir;
-    drag.active = true;
-    turning.value = true;
-    turnDir.value = dir;
-    try { stage.value.setPointerCapture(e.pointerId); } catch {}
+
+function updateDragCurl(d, e) {
+  const pt = pagePoint(e);
+  const W = pageW.value;
+  if (d.dir > 0) {
+    // forward: dragged corner follows the finger
+    curlP.value = constrainP(pt);
+    const C = cornerPoint();
+    turnProgress.value = Math.min(1, Math.max(0, (C.x - curlP.value.x) / (W * 1.6)));
+  } else {
+    // backward: the previous page's corner follows the finger from the left
+    curlP.value = constrainP(pt);
+    const C = cornerPoint();
+    // progress 0 = folded away (corner near left), 1 = flat (corner at C)
+    turnProgress.value = Math.min(1, Math.max(0, 1 - (C.x - curlP.value.x) / (W * 1.6)));
   }
-  const p = Math.min(1, Math.abs(dx) / pageW.value);
-  turnProgress.value = p;
 }
+
+function onPointerMove(e) {
+  if (!drag || animating.value) return;
+  const d = drag;
+  const now = performance.now();
+  const dt = Math.max(1, now - d.lastT);
+  d.vx = (e.clientX - d.lastX) / dt;
+  d.lastX = e.clientX;
+  d.lastT = now;
+  const dx = e.clientX - d.x;
+  const dy = e.clientY - d.y;
+  if (!d.active) {
+    if (d.preparing) return;
+    if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 0.5) return;
+    const dir = dx < 0 ? 1 : -1;
+    d.preparing = true;
+    d.dir = dir;
+    cornerTop.value = d.cornerTop;
+    prepareUnder(dir).then((ok) => {
+      if (!drag || drag.seq !== d.seq) {
+        // released or cancelled while preparing
+        if (d.released && !d.cancelled && ok) {
+          finishDrag(d, true);
+        }
+        return;
+      }
+      d.preparing = false;
+      if (!ok) { drag = null; return; }
+      d.active = true;
+      turning.value = true;
+      turnDir.value = dir;
+      try { stage.value.setPointerCapture(d.id); } catch {}
+      updateDragCurl(d, e);
+    });
+    return;
+  }
+  updateDragCurl(d, e);
+}
+
+async function finishDrag(d, releasedDuringPrepare) {
+  animating.value = true;
+  try {
+    if (releasedDuringPrepare) {
+      // gesture ended before pages were ready: treat as a flick/turn if it moved
+      turnDir.value = d.dir;
+      turning.value = true;
+      cornerTop.value = d.cornerTop;
+      if (d.dir > 0) { setProgress(0); await animate(0, 1, 520); }
+      else { setProgress(0); await animate(0, 1, 520); }
+      await finishTurn(d.dir);
+      return;
+    }
+    const dt = performance.now() - d.t;
+    const dist = Math.abs(d.lastX - d.x);
+    const flick = dt < 350 && dist > 28 && ((d.dir > 0 && d.vx < -0.35) || (d.dir < 0 && d.vx > 0.35));
+    const complete = flick || turnProgress.value > 0.32;
+    if (complete) {
+      await animate(turnProgress.value, 1, 240 * (1 - turnProgress.value) + 120);
+      await finishTurn(d.dir);
+    } else {
+      await animate(turnProgress.value, 0, 220);
+    }
+  } finally {
+    turning.value = false;
+    animating.value = false;
+    syncSheet();
+  }
+}
+
 async function onPointerUp(e) {
   if (!drag) return;
   const d = drag;
+  const cancelled = e.type === "pointercancel";
+  if (d.preparing && !d.active) {
+    drag = null;
+    d.released = true;
+    d.cancelled = cancelled;
+    return;
+  }
   drag = null;
+  if (cancelled) {
+    if (d.active) {
+      animating.value = true;
+      try { await animate(turnProgress.value, 0, 180); } finally {
+        turning.value = false;
+        animating.value = false;
+        syncSheet();
+      }
+    }
+    return;
+  }
   if (!d.active) {
-    // tap
     const rect = stage.value.getBoundingClientRect();
     const x = e.clientX - rect.left;
     if (x < rect.width * 0.3) turn(-1);
@@ -634,18 +964,8 @@ async function onPointerUp(e) {
     else sidebar.value = false;
     return;
   }
-  animating.value = true;
-  try {
-    if (turnProgress.value > 0.3) {
-      await animate(turnProgress.value, 1, 260 * (1 - turnProgress.value) + 60);
-      await finishTurn(d.dir);
-    } else {
-      await animate(turnProgress.value, 0, 200);
-    }
-  } finally {
-    turning.value = false;
-    animating.value = false;
-  }
+  d.lastX = e.clientX;
+  await finishDrag(d, false);
 }
 
 function onKey(e) {
@@ -900,8 +1220,16 @@ onMounted(async () => {
       totalChars.value = m.total_chars || 0;
       const chs = m.toc || [];
       const us = [];
-      if (!chs.length || chs[0].offset > 0) us.push({ start: 0, end: chs.length ? chs[0].offset : totalChars.value });
+      if (!chs.length) us.push({ start: 0, end: totalChars.value });
       chs.forEach((c, i) => us.push({ start: c.offset, end: i + 1 < chs.length ? chs[i + 1].offset : totalChars.value }));
+      if (chs.length && chs[0].offset > 0) us.unshift({ start: 0, end: chs[0].offset });
+      // Merge tiny leading sections (e.g. just the book title, whether or not the
+      // parser labels them "开始") into the following chapter so the first page
+      // is not nearly blank.
+      while (us.length > 1 && us[0].end - us[0].start <= 400) {
+        us[1] = { start: us[0].start, end: us[1].end };
+        us.shift();
+      }
       // Split very long chapters so one layout pass never handles a huge block.
       const MAX_UNIT = 30000;
       const split = [];
@@ -969,9 +1297,19 @@ onBeforeUnmount(() => {
 .vr-flow td, .vr-flow th { border: 1px solid var(--vr-border); padding: 3px 6px; }
 .vr-flow a { color: var(--vr-accent); }
 .epub-body { font-size: 18px; }
-.vr-shade { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; }
-.vr-flap { position: absolute; top: 0; bottom: 0; left: 0; z-index: 4; pointer-events: none; box-shadow: 0 0 18px rgba(0,0,0,.18); }
-.vr-cast { position: absolute; top: 0; bottom: 0; left: 0; z-index: 3; width: 40px; pointer-events: none; }
+.vr-fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.vr-fx-shadow { z-index: 2; }
+.vr-fx-flap { z-index: 5; }
+.vr-flap { position: absolute; inset: 0; z-index: 4; pointer-events: none; background: var(--vr-page); overflow: hidden; }
+.vr-flap-inner { position: absolute; inset: 0; opacity: .28; filter: grayscale(.2); }
+.vr-flap-tint { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(115deg, rgba(255,255,255,.0), rgba(255,255,255,.35) 45%, rgba(0,0,0,.06)); mix-blend-mode: multiply; opacity: .55; }
+.theme-night .vr-flap-tint { mix-blend-mode: screen; opacity: .25; }
+.vr-themes { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--vr-border); }
+.vr-theme { flex: 1; height: 34px; border-radius: 8px; border: 1px solid var(--vr-border); cursor: pointer; font-size: 13px; }
+.vr-theme.th-paper { background: #fbf7f0; color: #2b2620; }
+.vr-theme.th-sepia { background: #f4ecd8; color: #3b2f1e; }
+.vr-theme.th-night { background: #1b1b20; color: #d6d6dc; }
+.vr-theme.on { outline: 2px solid var(--vr-accent); outline-offset: 1px; font-weight: 700; }
 .vr-foot { height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; gap: 12px; background: var(--vr-bar); border-top: 1px solid var(--vr-border); font-size: 13px; }
 .vr-progress { width: 160px; height: 4px; border-radius: 2px; background: rgba(127,127,127,.22); overflow: hidden; }
 .vr-progress i { display: block; height: 100%; background: var(--vr-accent); }

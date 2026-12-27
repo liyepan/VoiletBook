@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -27,8 +28,19 @@ func NewClient(baseURL, username, password, baseDir string) *Client {
 		Username: username,
 		Password: password,
 		BaseDir:  d,
+		// No overall Timeout: it would cap the whole body transfer, and a
+		// multi-hundred-MB PDF on a slow link can take longer than 5 minutes.
+		// Connection setup is still bounded by the transport timeouts below,
+		// and callers pass contexts with deadlines where appropriate.
 		HTTP: &http.Client{
-			Timeout: 5 * time.Minute,
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				TLSHandshakeTimeout:   15 * time.Second,
+				ResponseHeaderTimeout: 2 * time.Minute,
+				IdleConnTimeout:       90 * time.Second,
+				ExpectContinueTimeout: 5 * time.Second,
+			},
 		},
 	}
 }

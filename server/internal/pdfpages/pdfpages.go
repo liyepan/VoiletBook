@@ -10,6 +10,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,9 +29,10 @@ type TOCItem struct {
 }
 
 type Doc struct {
-	Pages int
-	TOC   []TOCItem
-	Dir   string
+	Pages         int
+	Width, Height float64 // page size in points (first page)
+	TOC           []TOCItem
+	Dir           string
 }
 
 type Manager struct {
@@ -38,9 +40,10 @@ type Manager struct {
 	MaxBytes int64
 	sem      chan struct{}
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
-	docs  map[string]*Doc
+	mu      sync.Mutex
+	locks   map[string]*sync.Mutex
+	fetches map[string]*fetchJob
+	docs    map[string]*Doc
 }
 
 func New(root string, maxBytes int64, concurrency int) *Manager {
@@ -92,27 +95,35 @@ func (m *Manager) Ensure(ctx context.Context, bookID int64, fingerprint string, 
 	dir := filepath.Join(m.Root, key)
 	src := filepath.Join(dir, "source.pdf")
 	if _, err := os.Stat(src); err != nil {
+		// A cached copy of the same file under an older fingerprint (for example
+		// one seeded at upload time, before the scanner recorded mtime/etag)
+		// can be reused instead of downloading again.
+		if old := m.findCompatible(bookID, key, fingerprint); old != "" {
+			_ = os.Rename(filepath.Join(m.Root, old), dir)
+		}
+	}
+	if _, err := os.Stat(src); err != nil {
 		if err := os.MkdirAll(filepath.Join(dir, "pages"), 0o755); err != nil {
 			return nil, err
 		}
-		tmp := src + ".part"
-		if err := fetch(tmp); err != nil {
-			os.Remove(tmp)
-			return nil, err
-		}
-		if err := os.Rename(tmp, src); err != nil {
+		// Download in the background, detached from the request: if the browser
+		// disconnects or a proxy times out, the transfer still completes and the
+		// next request finds the cached file.
+		if err := m.fetchDetached(key, src, fetch); err != nil {
 			return nil, err
 		}
 		// Drop older cached versions of the same book.
 		m.dropOtherVersions(bookID, key)
 	}
-	pages, err := pageCount(ctx, src)
+	_ = os.WriteFile(filepath.Join(dir, "fingerprint"), []byte(fingerprint), 0o644)
+	pages, err := pageCount(context.Background(), src)
 	if err != nil {
 		os.Remove(src)
 		return nil, err
 	}
-	toc := outline(ctx, src)
-	d := &Doc{Pages: pages, TOC: toc, Dir: dir}
+	toc := outline(context.Background(), src)
+	pw, ph := pageSize(src)
+	d := &Doc{Pages: pages, TOC: toc, Dir: dir, Width: pw, Height: ph}
 	m.mu.Lock()
 	m.docs[key] = d
 	m.mu.Unlock()
@@ -131,6 +142,22 @@ func (m *Manager) dropOtherVersions(bookID int64, keep string) {
 			m.mu.Unlock()
 		}
 	}
+}
+
+var rePageSize = regexp.MustCompile(`(?m)^Page(?: size| \d+ size):\s+([0-9.]+) x ([0-9.]+)`)
+
+func pageSize(src string) (float64, float64) {
+	out, err := exec.Command("pdfinfo", src).Output()
+	if err != nil {
+		return 0, 0
+	}
+	m := rePageSize.FindSubmatch(out)
+	if m == nil {
+		return 0, 0
+	}
+	w, _ := strconv.ParseFloat(string(m[1]), 64)
+	h, _ := strconv.ParseFloat(string(m[2]), 64)
+	return w, h
 }
 
 func touch(p string) {
@@ -292,4 +319,125 @@ func (m *Manager) evict() {
 // RemoveBook drops all cached data for a book.
 func (m *Manager) RemoveBook(bookID int64) {
 	m.dropOtherVersions(bookID, "")
+}
+
+// fetchDetached runs fetch into src via a temp file in a goroutine that is not
+// cancelled when callers go away. Concurrent callers share one transfer.
+func (m *Manager) fetchDetached(key, src string, fetch func(dst string) error) error {
+	m.mu.Lock()
+	if m.fetches == nil {
+		m.fetches = map[string]*fetchJob{}
+	}
+	j, ok := m.fetches[key]
+	if !ok {
+		j = &fetchJob{done: make(chan struct{})}
+		m.fetches[key] = j
+		go func() {
+			tmp := src + ".part"
+			err := fetch(tmp)
+			if err == nil {
+				err = os.Rename(tmp, src)
+			}
+			if err != nil {
+				os.Remove(tmp)
+			}
+			j.err = err
+			m.mu.Lock()
+			delete(m.fetches, key)
+			m.mu.Unlock()
+			close(j.done)
+		}()
+	}
+	m.mu.Unlock()
+	<-j.done
+	return j.err
+}
+
+type fetchJob struct {
+	done chan struct{}
+	err  error
+}
+
+func splitFP(fp string) (size, mtime, etag string) {
+	parts := strings.SplitN(fp, "|", 4)
+	for len(parts) < 3 {
+		parts = append(parts, "")
+	}
+	return parts[0], parts[1], parts[2]
+}
+
+func compatibleFP(old, cur string) bool {
+	os, om, oe := splitFP(old)
+	cs, cm, ce := splitFP(cur)
+	if os != cs {
+		return false
+	}
+	if om != "" && cm != "" && om != cm {
+		return false
+	}
+	if oe != "" && ce != "" && oe != ce {
+		return false
+	}
+	return true
+}
+
+func (m *Manager) findCompatible(bookID int64, key, fingerprint string) string {
+	entries, _ := os.ReadDir(m.Root)
+	prefix := fmt.Sprintf("%d-", bookID)
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || e.Name() == key {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(m.Root, e.Name(), "source.pdf")); err != nil {
+			continue
+		}
+		old, err := os.ReadFile(filepath.Join(m.Root, e.Name(), "fingerprint"))
+		if err != nil {
+			continue
+		}
+		if compatibleFP(string(old), fingerprint) {
+			return e.Name()
+		}
+	}
+	return ""
+}
+
+// Seed stores a local copy of a PDF (for example the upload temp file) in the
+// cache so the book opens without downloading it back from WebDAV.
+func (m *Manager) Seed(bookID int64, fingerprint, localPath string) error {
+	key := keyFor(bookID, fingerprint)
+	l := m.lockFor(key)
+	l.Lock()
+	defer l.Unlock()
+	dir := filepath.Join(m.Root, key)
+	src := filepath.Join(dir, "source.pdf")
+	if _, err := os.Stat(src); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "pages"), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(localPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := src + ".seed"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, src); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "fingerprint"), []byte(fingerprint), 0o644)
 }
