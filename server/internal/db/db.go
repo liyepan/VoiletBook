@@ -156,6 +156,19 @@ CREATE TABLE IF NOT EXISTS webdav_config (
 		return err
 	}
 
+	// v0.2.2: fingerprint columns used by the server-side WebDAV scanner.
+	for _, col := range []string{"webdav_mtime", "webdav_etag"} {
+		var n int
+		if err := s.DB.QueryRow("SELECT COUNT(*) FROM pragma_table_info('books') WHERE name = ?", col).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := s.DB.Exec("ALTER TABLE books ADD COLUMN " + col + " TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+	}
+
 	// Seed default starter bookshelves only on brand-new database
 	var shelfCount int
 	if err := s.DB.QueryRow("SELECT COUNT(*) FROM bookshelves").Scan(&shelfCount); err == nil && shelfCount == 0 {
@@ -659,4 +672,167 @@ func (s *Store) Stats() (books int, shelves int, users int) {
 	_ = s.DB.QueryRow("SELECT COUNT(*) FROM bookshelves").Scan(&shelves)
 	_ = s.DB.QueryRow("SELECT COUNT(*) FROM users").Scan(&users)
 	return
+}
+
+// --- WebDAV scan index ---
+
+// IndexedBook is the scanner's view of one stored book.
+type IndexedBook struct {
+	ID         int64
+	WebDAVPath string
+	Format     string
+	FileSize   int64
+	MTime      string
+	ETag       string
+}
+
+// ScannedFile is one supported book file found on WebDAV.
+type ScannedFile struct {
+	Path    string
+	Format  string
+	Title   string
+	Size    int64
+	ModTime string
+	ETag    string
+}
+
+// ScanResult counts index changes made by one scan.
+type ScanResult struct {
+	Added   int
+	Updated int
+	Removed int
+	Changed bool
+}
+
+func normalizeIndexPath(p string) string {
+	return strings.Trim(strings.TrimSpace(p), "/")
+}
+
+func (s *Store) ListIndexedBooks() ([]IndexedBook, error) {
+	rows, err := s.DB.Query("SELECT id, webdav_path, format, file_size, webdav_mtime, webdav_etag FROM books ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []IndexedBook
+	for rows.Next() {
+		var b IndexedBook
+		if err := rows.Scan(&b.ID, &b.WebDAVPath, &b.Format, &b.FileSize, &b.MTime, &b.ETag); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// fileChanged reports whether the remote file differs from the stored fingerprint.
+// ETag is preferred when both sides have one, then mtime, then size.
+func fileChanged(b IndexedBook, f ScannedFile) bool {
+	if b.ETag != "" && f.ETag != "" {
+		return b.ETag != f.ETag || b.FileSize != f.Size
+	}
+	if b.MTime != "" && f.ModTime != "" {
+		return b.MTime != f.ModTime || b.FileSize != f.Size
+	}
+	return b.FileSize != f.Size
+}
+
+// ApplyScan reconciles the stored index with a complete WebDAV listing.
+// scanStart is when the listing began: books created after that moment are
+// never removed, because the listing may predate their upload.
+// Existing book IDs, titles, shelves, favorites and progress are preserved.
+func (s *Store) ApplyScan(files []ScannedFile, scanStart time.Time) (ScanResult, error) {
+	var res ScanResult
+	indexed, err := s.ListIndexedBooks()
+	if err != nil {
+		return res, err
+	}
+	byPath := map[string]IndexedBook{}
+	for _, b := range indexed {
+		byPath[normalizeIndexPath(b.WebDAVPath)] = b
+	}
+	seen := map[string]bool{}
+	type upd struct {
+		id      int64
+		f       ScannedFile
+		changed bool
+	}
+	var updates []upd
+	var adds []ScannedFile
+	for _, f := range files {
+		key := normalizeIndexPath(f.Path)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		b, ok := byPath[key]
+		if !ok {
+			adds = append(adds, f)
+			continue
+		}
+		if fileChanged(b, f) {
+			updates = append(updates, upd{b.ID, f, true})
+		} else if b.MTime != f.ModTime || b.ETag != f.ETag {
+			// Record fingerprints for books uploaded before scanning existed.
+			updates = append(updates, upd{b.ID, f, false})
+		}
+	}
+	type del struct {
+		id  int64
+		key string
+	}
+	var dels []del
+	for key, b := range byPath {
+		if !seen[key] {
+			dels = append(dels, del{b.ID, key})
+		}
+	}
+	if len(adds) == 0 && len(updates) == 0 && len(dels) == 0 {
+		return res, nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return res, err
+	}
+	defer tx.Rollback()
+	now := nowISO()
+	startISO := scanStart.UTC().Format(time.RFC3339)
+	for _, f := range adds {
+		// Re-check inside the transaction in case an upload inserted it meanwhile.
+		var exists int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM books WHERE webdav_path = ?", normalizeIndexPath(f.Path)).Scan(&exists); err != nil {
+			return res, err
+		}
+		if exists > 0 {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO books(title, author, format, file_size, webdav_path, shelf_id, uploaded_by, created_at, updated_at, webdav_mtime, webdav_etag)
+			VALUES(?, '', ?, ?, ?, NULL, 0, ?, ?, ?, ?)`, f.Title, f.Format, f.Size, normalizeIndexPath(f.Path), now, now, f.ModTime, f.ETag); err != nil {
+			return res, err
+		}
+		res.Added++
+	}
+	for _, u := range updates {
+		if _, err := tx.Exec("UPDATE books SET file_size = ?, webdav_mtime = ?, webdav_etag = ?, updated_at = CASE WHEN ? THEN ? ELSE updated_at END WHERE id = ?",
+			u.f.Size, u.f.ModTime, u.f.ETag, u.changed, now, u.id); err != nil {
+			return res, err
+		}
+		if u.changed {
+			res.Updated++
+		}
+	}
+	for _, d := range dels {
+		r, err := tx.Exec("DELETE FROM books WHERE id = ? AND created_at < ?", d.id, startISO)
+		if err != nil {
+			return res, err
+		}
+		if n, _ := r.RowsAffected(); n > 0 {
+			res.Removed++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return res, err
+	}
+	res.Changed = res.Added+res.Updated+res.Removed > 0
+	return res, nil
 }

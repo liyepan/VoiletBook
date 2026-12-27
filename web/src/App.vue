@@ -11,7 +11,7 @@ const mobileOpen = ref(false);
 const books = ref([]);
 const shelves = ref([]);
 const users = ref([]);
-const info = ref({ version: "0.2.1", total_books: 0, total_shelves: 0, webdav_configured: false });
+const info = ref({ version: "0.2.2", total_books: 0, total_shelves: 0, webdav_configured: false });
 const loading = ref(false);
 const search = ref("");
 
@@ -430,7 +430,6 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
           </div>
           <div class="head-actions">
             <label class="search"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg><input v-model="search" placeholder="搜索收藏书籍..." /></label>
-            <button class="icon-btn" @click="refresh" title="刷新"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
           </div>
         </div>
         <div v-if="loading && !books.length" class="loading">加载中...</div>
@@ -481,7 +480,6 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
           </div>
           <div class="head-actions">
             <label class="search"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg><input v-model="search" placeholder="按书名或作者筛选..." /></label>
-            <button class="icon-btn" @click="refresh" title="刷新"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
           </div>
         </div>
         <div v-if="!sortedBooks.length" class="empty">
@@ -579,7 +577,6 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
             </div>
           </div>
           <div class="head-actions">
-            <button class="icon-btn" @click="refresh" title="刷新"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
             <button class="btn" @click="createUserOpen = true; Object.assign(newUser, { email: '', nickname: '', password: '', confirm: '' })">+ 新建用户</button>
           </div>
         </div>

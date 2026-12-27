@@ -14,6 +14,7 @@ import (
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/api"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/config"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/db"
+	"git.linuxacme.com/liyepan/VoiletBook/server/internal/scanner"
 )
 
 //go:embed all:webdist
@@ -42,6 +43,18 @@ func main() {
 	}
 
 	srv := api.NewServer(cfg, store, webFS)
+
+	// Server-side WebDAV scanning keeps the SQLite book index up to date.
+	scan := scanner.New(store, cfg.ScanInterval)
+	srv.OnWebDAVSaved = scan.Trigger
+	scanCtx, stopScan := context.WithCancel(context.Background())
+	defer stopScan()
+	go scan.Run(scanCtx, 3*time.Second)
+	if cfg.ScanInterval > 0 {
+		log.Printf("WebDAV scanner enabled (interval %s)", cfg.ScanInterval)
+	} else {
+		log.Printf("WebDAV periodic scanner disabled (WEBDAV_SCAN_INTERVAL=0); scanning on startup and config save only")
+	}
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           srv.Handler(),

@@ -109,7 +109,7 @@ button { cursor: pointer; }
 .head-actions { display: flex; align-items: center; gap: 10px; }
 .search {
   display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 12px; padding: 0 12px; height: 42px; width: 240px; color: var(--ink-3);
+  border-radius: 12px; padding: 0 12px; height: 42px; width: 284px; color: var(--ink-3);
 }
 .search input { border: none; outline: none; background: transparent; width: 100%; font-size: 14px; color: var(--ink); }
 .mobile-menu { display: none; }

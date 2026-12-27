@@ -27,13 +27,17 @@ import (
 	"golang.org/x/text/transform"
 )
 
-const AppVersion = "0.2.1"
+const AppVersion = "0.2.2"
 
 type Server struct {
 	Cfg   *config.Config
 	Store *db.Store
 	WebFS fs.FS
 	mux   *http.ServeMux
+
+	// OnWebDAVSaved, if set, is called after the WebDAV config is saved so the
+	// background scanner can re-index. It must not block.
+	OnWebDAVSaved func()
 }
 
 func NewServer(cfg *config.Config, store *db.Store, webFS fs.FS) *Server {
@@ -765,6 +769,9 @@ func (s *Server) handleSaveWebDAV(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if s.OnWebDAVSaved != nil {
+		s.OnWebDAVSaved()
 	}
 	writeJSON(w, http.StatusOK, cfg)
 }
