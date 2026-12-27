@@ -33,44 +33,110 @@ func NewClient(baseURL, username, password, baseDir string) *Client {
 	}
 }
 
-func (c *Client) resolveURL(relPath string) (string, error) {
+// splitSegments splits a slash-separated path into non-empty segments and
+// percent-decodes each segment once. Splitting happens before decoding so an
+// encoded slash (%2F) inside a name stays part of that name. A "%%" that is not
+// part of a valid escape is kept literally.
+func splitSegments(p string) []string {
+	var out []string
+	for _, s := range strings.Split(p, "/") {
+		if s == "" {
+			continue
+		}
+		out = append(out, decodeSegment(s))
+	}
+	return out
+}
+
+func isHex(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func unhex(c byte) byte {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0'
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10
+	default:
+		return c - 'A' + 10
+	}
+}
+
+func decodeSegment(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]) {
+			b.WriteByte(unhex(s[i+1])<<4 | unhex(s[i+2]))
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// splitBaseURL separates the "scheme://authority" prefix from the path of a
+// configured WebDAV URL. The path is taken from the raw string so that raw
+// "?" and "#" characters (which url.Parse would treat as query/fragment
+// delimiters) and stray "%" characters are preserved as path characters.
+func splitBaseURL(raw string) (prefix string, rawPath string, err error) {
+	raw = strings.TrimSpace(raw)
+	i := strings.Index(raw, "://")
+	if i < 0 {
+		return "", "", fmt.Errorf("WebDAV URL 无效: 缺少 http:// 或 https://")
+	}
+	rest := raw[i+3:]
+	j := strings.IndexByte(rest, '/')
+	if j < 0 {
+		prefix, rawPath = raw, ""
+	} else {
+		prefix, rawPath = raw[:i+3+j], rest[j:]
+	}
+	if _, err := url.Parse(prefix + "/"); err != nil {
+		return "", "", fmt.Errorf("WebDAV URL 无效: %w", err)
+	}
+	return prefix, rawPath, nil
+}
+
+// buildURL joins the base URL path and extra paths (base dir, relative path),
+// encoding every segment exactly once.
+func (c *Client) buildURL(extra []string, trailingSlash bool) (string, error) {
+	var decoded []string
+	for _, e := range extra {
+		decoded = append(decoded, splitSegments(e)...)
+	}
+	return c.buildURLDecoded(decoded, trailingSlash)
+}
+
+// buildURLDecoded is like buildURL but takes already-decoded segments, so a
+// segment that legitimately contains "/" (from "%2F") is not split again.
+func (c *Client) buildURLDecoded(extra []string, trailingSlash bool) (string, error) {
 	if c.BaseURL == "" {
 		return "", fmt.Errorf("WebDAV URL 未配置")
 	}
-	parsed, err := url.Parse(c.BaseURL)
+	prefix, rawPath, err := splitBaseURL(c.BaseURL)
 	if err != nil {
 		return "", err
 	}
-	cleanRel := strings.TrimLeft(relPath, "/")
-	segments := []string{}
-	if parsed.Path != "" && parsed.Path != "/" {
-		for _, s := range strings.Split(strings.Trim(parsed.Path, "/"), "/") {
-			if s != "" {
-				segments = append(segments, s)
-			}
-		}
-	}
-	if c.BaseDir != "" {
-		for _, s := range strings.Split(c.BaseDir, "/") {
-			if s != "" {
-				segments = append(segments, s)
-			}
-		}
-	}
-	if cleanRel != "" {
-		for _, s := range strings.Split(cleanRel, "/") {
-			if s != "" {
-				segments = append(segments, s)
-			}
-		}
-	}
+	segments := splitSegments(rawPath)
+	segments = append(segments, extra...)
 	encoded := make([]string, len(segments))
 	for i, s := range segments {
 		encoded[i] = url.PathEscape(s)
 	}
-	parsed.Path = "/" + strings.Join(encoded, "/")
-	parsed.RawPath = parsed.Path
-	return parsed.String(), nil
+	out := prefix + "/" + strings.Join(encoded, "/")
+	if trailingSlash && len(encoded) > 0 {
+		out += "/"
+	}
+	return out, nil
+}
+
+func (c *Client) resolveURL(relPath string) (string, error) {
+	return c.buildURL([]string{c.BaseDir, relPath}, false)
 }
 
 func (c *Client) doReq(ctx context.Context, method, targetURL string, body io.Reader, headers map[string]string) (*http.Response, error) {
@@ -91,33 +157,16 @@ func (c *Client) EnsureBaseDir(ctx context.Context) error {
 	if c.BaseDir == "" {
 		return nil
 	}
-	parts := strings.Split(c.BaseDir, "/")
-	parsed, err := url.Parse(c.BaseURL)
-	if err != nil {
-		return err
+	if c.BaseURL == "" {
+		return fmt.Errorf("WebDAV URL 未配置")
 	}
-	baseSegments := []string{}
-	if parsed.Path != "" && parsed.Path != "/" {
-		for _, s := range strings.Split(strings.Trim(parsed.Path, "/"), "/") {
-			if s != "" {
-				baseSegments = append(baseSegments, s)
-			}
+	parts := splitSegments(c.BaseDir)
+	for i := range parts {
+		u, err := c.buildURLDecoded(parts[:i+1], true)
+		if err != nil {
+			return err
 		}
-	}
-	cur := append([]string{}, baseSegments...)
-	for _, p := range parts {
-		if p == "" {
-			continue
-		}
-		cur = append(cur, p)
-		encoded := make([]string, len(cur))
-		for i, s := range cur {
-			encoded[i] = url.PathEscape(s)
-		}
-		u := *parsed
-		u.Path = "/" + strings.Join(encoded, "/") + "/"
-		u.RawPath = u.Path
-		resp, err := c.doReq(ctx, "MKCOL", u.String(), nil, nil)
+		resp, err := c.doReq(ctx, "MKCOL", u, nil, nil)
 		if err != nil {
 			return err
 		}

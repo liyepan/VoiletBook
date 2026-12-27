@@ -85,6 +85,11 @@ button { cursor: pointer; }
   font-size: 13px; font-weight: 500; text-align: left; transition: background .15s, color .15s;
 }
 .sidebar.collapsed .nav-item { justify-content: center; padding: 0; }
+/* Collapsed desktop sidebar: icons only, labels hidden (mobile drawer restores them below). */
+.sidebar.collapsed .user-meta,
+.sidebar.collapsed .nav-item > span,
+.sidebar.collapsed .upload-btn > span { display: none; }
+.sidebar.collapsed .upload-btn { padding: 0; }
 .nav-item:hover { background: rgba(107, 78, 255, .07); }
 .nav-item.active { background: var(--primary-soft); color: var(--primary); font-weight: 700; }
 .nav-item svg { width: 21px; height: 21px; flex-shrink: 0; }
@@ -263,7 +268,8 @@ button { cursor: pointer; }
   .sidebar.open { transform: none; }
   .sidebar.collapsed { width: 260px; }
   .sidebar.collapsed .brand { justify-content: space-between; }
-  .sidebar.collapsed .brand-left, .sidebar.collapsed .user-meta, .sidebar.collapsed .nav-item span, .sidebar.collapsed .upload-btn span { display: flex; }
+  .sidebar.collapsed .brand-left, .sidebar.collapsed .user-meta, .sidebar.collapsed .nav-item > span, .sidebar.collapsed .upload-btn > span { display: flex; }
+  .sidebar.collapsed .user-meta { display: block; }
   .sidebar.collapsed .nav-item { justify-content: flex-start; padding: 0 12px; }
   .sidebar.collapsed .user-card { justify-content: flex-start; padding: 10px; }
   .collapse-btn { display: none; }

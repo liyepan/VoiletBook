@@ -11,7 +11,7 @@ const mobileOpen = ref(false);
 const books = ref([]);
 const shelves = ref([]);
 const users = ref([]);
-const info = ref({ version: "0.2.0", total_books: 0, total_shelves: 0, webdav_configured: false });
+const info = ref({ version: "0.2.1", total_books: 0, total_shelves: 0, webdav_configured: false });
 const loading = ref(false);
 const search = ref("");
 
@@ -375,12 +375,12 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
             <img src="/icon.svg" alt="VoiletBook" />
             <span class="brand-name">VoiletBook</span>
           </div>
-          <button class="icon-btn collapse-btn" @click="collapsed = !collapsed" :title="collapsed ? '展开侧边栏' : '收起侧边栏'">
+          <button class="icon-btn collapse-btn" @click="collapsed = !collapsed" :title="collapsed ? '展开侧边栏' : '收起侧边栏'" :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path v-if="!collapsed" d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"/><path v-else d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
           </button>
         </div>
 
-        <button class="user-card" @click="onUserCard">
+        <button class="user-card" @click="onUserCard" :title="user ? (user.nickname || user.username) + (isAdmin ? '（管理员）' : '') : '登录'" :aria-label="user ? '用户：' + (user.nickname || user.username) + (isAdmin ? '（管理员）' : '') : '登录'">
           <div class="avatar">
             <img v-if="user?.avatar_url" :src="user.avatar_url" alt="头像" />
             <span v-else>{{ initial(user) }}</span>
@@ -398,7 +398,7 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
         </button>
 
         <nav class="nav">
-          <button v-for="n in nav" :key="n.id" class="nav-item" :class="{ active: tab === n.id }" @click="go(n.id)">
+          <button v-for="n in nav" :key="n.id" class="nav-item" :class="{ active: tab === n.id }" @click="go(n.id)" :title="n.label" :aria-label="n.label">
             <svg v-if="n.icon === 'bookmark'" viewBox="0 0 24 24" fill="currentColor"><path d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>
             <svg v-else-if="n.icon === 'book'" viewBox="0 0 24 24" fill="currentColor"><path d="M21 5c-1.11-.35-2.33-.5-3.5-.5-1.95 0-4.05.4-5.5 1.5-1.45-1.1-3.55-1.5-5.5-1.5S2.45 4.9 1 6v14.65c0 .25.25.5.5.5.1 0 .15-.05.25-.05C3.1 20.45 5.05 20 6.5 20c1.95 0 4.05.4 5.5 1.5 1.35-.85 3.8-1.5 5.5-1.5 1.65 0 3.35.3 4.75 1.05.1.05.15.05.25.05.25 0 .5-.25.5-.5V6c-.6-.45-1.25-.75-2-1zm0 13.5c-1.1-.35-2.3-.5-3.5-.5-1.7 0-4.15.65-5.5 1.5V8c1.35-.85 3.8-1.5 5.5-1.5 1.2 0 2.4.15 3.5.5v11.5z"/></svg>
             <svg v-else-if="n.icon === 'shelves'" viewBox="0 0 24 24" fill="currentColor"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 10-2.5-1.5L15 12V4h5v8z"/></svg>
@@ -409,7 +409,7 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
         </nav>
       </div>
       <div v-if="isAdmin">
-        <button class="upload-btn" @click="openUpload">
+        <button class="upload-btn" @click="openUpload" title="上传书籍" aria-label="上传书籍">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
           <span>上传书籍</span>
         </button>
