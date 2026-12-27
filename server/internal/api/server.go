@@ -22,12 +22,13 @@ import (
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/auth"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/config"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/db"
+	"git.linuxacme.com/liyepan/VoiletBook/server/internal/pdfpages"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/webdav"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 )
 
-const AppVersion = "0.2.2"
+const AppVersion = "0.3.0"
 
 type Server struct {
 	Cfg   *config.Config
@@ -38,6 +39,8 @@ type Server struct {
 	// OnWebDAVSaved, if set, is called after the WebDAV config is saved so the
 	// background scanner can re-index. It must not block.
 	OnWebDAVSaved func()
+
+	PDF *pdfpages.Manager
 }
 
 func NewServer(cfg *config.Config, store *db.Store, webFS fs.FS) *Server {
@@ -96,6 +99,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/books/{id}/content", s.handleBookContent)
 	s.mux.HandleFunc("GET /api/books/{id}/text", s.handleBookText)
 	s.mux.HandleFunc("GET /api/books/{id}/progress", s.handleGetProgress)
+
+	// Unified reader (authenticated)
+	s.mux.HandleFunc("GET /api/reader/{id}", s.handleReaderManifest)
+	s.mux.HandleFunc("GET /api/reader/{id}/text", s.handleReaderText)
+	s.mux.HandleFunc("GET /api/reader/{id}/epub/chapter/{n}", s.handleReaderEpubChapter)
+	s.mux.HandleFunc("GET /api/reader/{id}/epub/res/{path...}", s.handleReaderEpubResource)
+	s.mux.HandleFunc("GET /api/reader/{id}/pdf/page/{n}", s.handleReaderPDFPage)
 	s.mux.HandleFunc("PUT /api/books/{id}/progress", s.handleSaveProgress)
 
 	// User management (admin only)
@@ -460,6 +470,11 @@ func (s *Server) handleGetBook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, b)
 }
 
+const (
+	// maxUploadBytes is the per-file upload limit (2 GiB).
+	maxUploadBytes = int64(2) << 30
+)
+
 func (s *Server) handleUploadBook(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.requireAdmin(w, r)
 	if !ok {
@@ -471,20 +486,84 @@ func (s *Server) handleUploadBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Allow up to 256MB books
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeErr(w, http.StatusBadRequest, "文件解析失败或超过 256MB 限制")
+	// Stream the multipart body part by part: the file is spooled to a temp
+	// file on disk (never buffered whole in memory) and then streamed to WebDAV.
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+(1<<20))
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "文件解析失败")
 		return
 	}
-	file, header, err := r.FormFile("file")
-	if err != nil {
+	tmpDir := filepath.Join(s.Cfg.DBDir, "tmp")
+	_ = os.MkdirAll(tmpDir, 0o755)
+
+	var filename, title, author, shelfStr string
+	var tmp *os.File
+	var size int64
+	defer func() {
+		if tmp != nil {
+			name := tmp.Name()
+			tmp.Close()
+			os.Remove(name)
+		}
+	}()
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			var mbe *http.MaxBytesError
+			if errors.As(err, &mbe) {
+				writeErr(w, http.StatusRequestEntityTooLarge, "文件超过 2GB 上传限制")
+				return
+			}
+			writeErr(w, http.StatusBadRequest, "文件解析失败")
+			return
+		}
+		switch part.FormName() {
+		case "file":
+			filename = part.FileName()
+			tmp, err = os.CreateTemp(tmpDir, "upload-*")
+			if err != nil {
+				part.Close()
+				writeErr(w, http.StatusInternalServerError, "无法创建临时文件")
+				return
+			}
+			size, err = io.Copy(tmp, io.LimitReader(part, maxUploadBytes+1))
+			part.Close()
+			if err != nil {
+				var mbe *http.MaxBytesError
+				if errors.As(err, &mbe) || size > maxUploadBytes {
+					writeErr(w, http.StatusRequestEntityTooLarge, "文件超过 2GB 上传限制")
+					return
+				}
+				writeErr(w, http.StatusBadRequest, "读取上传文件失败")
+				return
+			}
+			if size > maxUploadBytes {
+				writeErr(w, http.StatusRequestEntityTooLarge, "文件超过 2GB 上传限制")
+				return
+			}
+		default:
+			b, _ := io.ReadAll(io.LimitReader(part, 64<<10))
+			part.Close()
+			switch part.FormName() {
+			case "title":
+				title = string(b)
+			case "author":
+				author = string(b)
+			case "shelf_id":
+				shelfStr = string(b)
+			}
+		}
+	}
+	if tmp == nil || filename == "" {
 		writeErr(w, http.StatusBadRequest, "请选择要上传的电子书文件")
 		return
 	}
-	defer file.Close()
 
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(header.Filename), "."))
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), "."))
 	switch ext {
 	case "pdf", "epub", "txt", "mobi", "azw3", "md":
 	default:
@@ -492,15 +571,15 @@ func (s *Server) handleUploadBook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	title := strings.TrimSpace(r.FormValue("title"))
+	title = strings.TrimSpace(title)
 	if title == "" {
-		base := filepath.Base(header.Filename)
+		base := filepath.Base(filename)
 		title = strings.TrimSuffix(base, filepath.Ext(base))
 	}
-	author := strings.TrimSpace(r.FormValue("author"))
+	author = strings.TrimSpace(author)
 
 	var shelfID *int64
-	if shStr := strings.TrimSpace(r.FormValue("shelf_id")); shStr != "" && shStr != "0" {
+	if shStr := strings.TrimSpace(shelfStr); shStr != "" && shStr != "0" {
 		if sid, err := strconv.ParseInt(shStr, 10, 64); err == nil && sid > 0 {
 			shelfID = &sid
 		}
@@ -515,14 +594,18 @@ func (s *Server) handleUploadBook(w http.ResponseWriter, r *http.Request) {
 		contentType = "application/octet-stream"
 	}
 
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取临时文件失败")
+		return
+	}
 	// Upload directly to WebDAV
-	if err := wdClient.Upload(r.Context(), safeFile, file, header.Size, contentType); err != nil {
+	if err := wdClient.Upload(r.Context(), safeFile, tmp, size, contentType); err != nil {
 		log.Printf("[ERROR] WebDAV upload failed: %v", err)
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
 
-	book, err := s.Store.CreateBook(title, author, ext, header.Size, safeFile, shelfID, u.ID)
+	book, err := s.Store.CreateBook(title, author, ext, size, safeFile, shelfID, u.ID)
 	if err != nil {
 		_ = wdClient.Delete(context.Background(), safeFile)
 		writeErr(w, http.StatusInternalServerError, "保存书籍元数据失败: "+err.Error())
@@ -586,10 +669,11 @@ func (s *Server) handleBookContent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "无效的书籍 ID")
 		return
 	}
-	var userID int64
-	if claims := s.currentClaims(r); claims != nil {
-		userID = claims.UserID
+	u, authed := s.requireAuth(w, r)
+	if !authed {
+		return
 	}
+	userID := u.ID
 	book, err := s.Store.GetBookByID(id, userID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "书籍不存在")
@@ -641,10 +725,11 @@ func (s *Server) handleBookText(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "无效的书籍 ID")
 		return
 	}
-	var userID int64
-	if claims := s.currentClaims(r); claims != nil {
-		userID = claims.UserID
+	u, authed := s.requireAuth(w, r)
+	if !authed {
+		return
 	}
+	userID := u.ID
 	book, err := s.Store.GetBookByID(id, userID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "书籍不存在")

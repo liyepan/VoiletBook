@@ -1,0 +1,998 @@
+<template>
+  <div class="vr" :class="'theme-' + theme" ref="root">
+    <header class="vr-bar">
+      <div class="vr-left">
+        <button class="vr-btn" @click="close" title="返回书库" aria-label="返回书库">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <span class="vr-title">{{ book.title }}</span>
+      </div>
+      <div class="vr-right">
+        <span class="vr-status">{{ statusText }}</span>
+        <button class="vr-btn" @click="sidebar = !sidebar" title="目录" aria-label="目录" :aria-expanded="sidebar">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M3 5h2v2H3V5zm4 0h14v2H7V5zM3 11h2v2H3v-2zm4 0h14v2H7v-2zM3 17h2v2H3v-2zm4 0h14v2H7v-2z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="vr-stage" ref="stage"
+         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp">
+      <div v-if="loading" class="vr-msg">正在打开…</div>
+      <div v-else-if="error" class="vr-msg">{{ error }}</div>
+      <template v-else>
+        <div class="vr-book" :style="pageBoxStyle">
+          <div class="vr-page vr-under">
+            <div class="vr-content" :style="contentStyle"><img v-if="underImage" :src="underImage" class="vr-img" draggable="false" alt="" /><div v-else class="vr-flow" :style="flowStyle" v-html="underHtml"></div></div>
+          </div>
+          <div class="vr-page vr-current" :style="currentStyle">
+            <div class="vr-content" :style="contentStyle"><img v-if="currentImage" :src="currentImage" class="vr-img" draggable="false" alt="" /><div v-else class="vr-flow" :style="flowStyle" v-html="currentHtml"></div></div>
+            <div class="vr-shade" :style="shadeStyle"></div>
+          </div>
+          <div v-if="turning" class="vr-flap" :style="flapStyle"></div>
+          <div v-if="turning" class="vr-cast" :style="castStyle"></div>
+        </div>
+      </template>
+    </div>
+
+    <footer class="vr-foot">
+      <button class="vr-btn" @click="turn(-1)" :disabled="!canPrev" aria-label="上一页">‹</button>
+      <span class="vr-pages">{{ pageLabel }}</span>
+      <div class="vr-progress"><i :style="{ width: Math.round(percent * 100) + '%' }"></i></div>
+      <span class="vr-pct">{{ Math.round(percent * 100) }}%</span>
+      <button class="vr-btn" @click="turn(1)" :disabled="!canNext" aria-label="下一页">›</button>
+    </footer>
+
+    <transition name="slide">
+      <aside v-if="sidebar" class="vr-side" aria-label="目录">
+        <div class="vr-side-head">
+          <b>目录</b>
+          <button class="vr-btn" @click="sidebar = false" aria-label="关闭目录">✕</button>
+        </div>
+        <form class="vr-jump" @submit.prevent="jumpPage">
+          <label>跳转到第</label>
+          <input v-model="jumpInput" inputmode="numeric" aria-label="页码" />
+          <span>页 / 共 {{ totalPages }} 页</span>
+          <button class="vr-go" type="submit">跳转</button>
+        </form>
+        <div class="vr-toc" ref="tocEl" @scroll="onTocScroll">
+          <div v-if="!toc.length" class="vr-toc-empty">本书没有目录</div>
+          <div :style="{ height: toc.length * TOC_ROW + 'px', position: 'relative' }">
+            <button v-for="it in visibleToc" :key="it.i" class="vr-toc-item" :class="{ on: it.i === currentToc }"
+                    :style="{ top: it.i * TOC_ROW + 'px', paddingLeft: 14 + Math.min(it.level, 5) * 14 + 'px' }"
+                    @click="gotoToc(it)">
+              <span class="t">{{ it.title }}</span>
+              <small v-if="it.page">{{ it.page }}</small>
+            </button>
+          </div>
+        </div>
+      </aside>
+    </transition>
+    <div v-if="sidebar" class="vr-side-backdrop" @click="sidebar = false"></div>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, watch, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { api, getToken } from "../api.js";
+import { renderMarkdown, renderText } from "./markdown.js";
+
+const props = defineProps({ book: { type: Object, required: true } });
+const emit = defineEmits(["close"]);
+
+const TOC_ROW = 40;
+const root = ref(null);
+const stage = ref(null);
+const tocEl = ref(null);
+const loading = ref(true);
+const error = ref("");
+const theme = ref(localStorage.getItem("voiletbook_reader_theme") || "paper");
+const sidebar = ref(false);
+const manifest = shallowRef(null);
+const format = computed(() => (props.book.format || "").toLowerCase());
+
+// ---------- layout ----------
+const pageW = ref(600);
+const pageHpx = computed(() => pageH.value + "px");
+const halfPage = computed(() => pageW.value / 2 + "px");
+const pageH = ref(800);
+const padX = ref(28);
+const padY = ref(24);
+const COL_GAP = 40;
+const colW = computed(() => pageW.value - padX.value * 2);
+const colStride = computed(() => colW.value + COL_GAP);
+const flowStyle = computed(() => ({
+  width: colW.value + "px",
+  height: pageH.value - padY.value * 2 + "px",
+  columnWidth: colW.value + "px",
+  columnGap: COL_GAP + "px",
+}));
+const pageBoxStyle = computed(() => ({ width: pageW.value + "px", height: pageH.value + "px" }));
+const contentStyle = computed(() => (
+  format.value === "pdf"
+    ? { top: "12px", right: "12px", bottom: "12px", left: "12px" }
+    : { top: padY.value + "px", right: padX.value + "px", bottom: padY.value + "px", left: padX.value + "px" }
+));
+
+function measure() {
+  const el = stage.value;
+  if (!el) return;
+  const W = el.clientWidth, H = el.clientHeight;
+  const mobile = W < 700;
+  pageW.value = Math.max(240, Math.min(W - (mobile ? 0 : 32), 980));
+  pageH.value = Math.max(240, H - (mobile ? 0 : 20));
+  padX.value = mobile ? 20 : 48;
+  padY.value = mobile ? 18 : 36;
+}
+
+// ---------- content model ----------
+// units: PDF => pages; TXT/MD => chapters (rune offsets); EPUB => spine chapters
+const units = ref([]); // {start, end} or {index}
+const unitIndex = ref(0);
+const pageInUnit = ref(0);
+const unitPages = ref([]); // pages per unit (null if unknown)
+const unitHtml = ref("");
+const unitText = ref("");
+const pdfImages = new Map();
+const currentImage = ref("");
+const underImage = ref("");
+const currentHtml = ref("");
+const underHtml = ref("");
+const underShift = ref(0);
+const shift = ref(0);
+const contentStyleShift = computed(() => shift.value);
+
+const totalPages = computed(() => {
+  if (format.value === "pdf") return manifest.value?.pages || 0;
+  return unitPages.value.reduce((a, b) => a + (b || 0), 0);
+});
+const currentPage = computed(() => {
+  if (format.value === "pdf") return unitIndex.value + 1;
+  let p = 0;
+  for (let i = 0; i < unitIndex.value; i++) p += unitPages.value[i] || 0;
+  return p + pageInUnit.value + 1;
+});
+const pageLabel = computed(() => `${currentPage.value} / ${totalPages.value || "…"}`);
+const percent = ref(0);
+const statusText = computed(() => (loading.value ? "加载中" : ""));
+
+const canPrev = computed(() => currentPage.value > 1 || unitIndex.value > 0 || pageInUnit.value > 0);
+const canNext = computed(() => {
+  if (format.value === "pdf") return unitIndex.value + 1 < (manifest.value?.pages || 0);
+  return pageInUnit.value + 1 < (unitPages.value[unitIndex.value] || 1) || unitIndex.value + 1 < units.value.length;
+});
+
+// ---------- helpers ----------
+function authHeaders() {
+  return { Authorization: "Bearer " + getToken() };
+}
+async function getJSON(url) {
+  const res = await fetch(url, { headers: authHeaders() });
+  if (!res.ok) throw new Error("加载失败 (HTTP " + res.status + ")");
+  return res.json();
+}
+
+// rune <-> utf16 conversions for offsets from the server (rune offsets)
+function runeToIndex(str, runeOffset) {
+  let i = 0, r = 0;
+  while (i < str.length && r < runeOffset) {
+    const c = str.codePointAt(i);
+    i += c > 0xffff ? 2 : 1;
+    r++;
+  }
+  return i;
+}
+
+// ---------- PDF ----------
+function pdfWidth() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  return Math.round(pageW.value * dpr);
+}
+async function pdfImage(page) {
+  const key = page + "@" + pdfWidth();
+  if (pdfImages.has(key)) return pdfImages.get(key);
+  const p = fetch(`/api/reader/${props.book.id}/pdf/page/${page}?w=${pdfWidth()}`, { headers: authHeaders() }).then(async (res) => {
+    if (!res.ok) throw new Error("页面加载失败 (HTTP " + res.status + ")");
+    return URL.createObjectURL(await res.blob());
+  });
+  pdfImages.set(key, p);
+  p.catch(() => pdfImages.delete(key));
+  // bound memory: keep at most 12 images
+  if (pdfImages.size > 12) {
+    const first = pdfImages.keys().next().value;
+    const old = pdfImages.get(first);
+    pdfImages.delete(first);
+    old.then((u) => URL.revokeObjectURL(u)).catch(() => {});
+  }
+  return p;
+}
+function prefetchPdf(page) {
+  const total = manifest.value?.pages || 0;
+  for (const p of [page + 1, page + 2, page - 1]) {
+    if (p >= 1 && p <= total) pdfImage(p).catch(() => {});
+  }
+}
+
+// ---------- reflowable units ----------
+const unitCache = new Map();
+async function loadUnit(i) {
+  if (unitCache.has(i)) return unitCache.get(i);
+  let html = "";
+  if (format.value === "epub") {
+    const r = await getJSON(`/api/reader/${props.book.id}/epub/chapter/${i}?token=${encodeURIComponent(getToken())}`);
+    html = `<div class="epub-body">${r.html}</div>`;
+    unitCache.set(i, { html, start: 0 });
+  } else {
+    const u = units.value[i];
+    const r = await getJSON(`/api/reader/${props.book.id}/text?start=${u.start}&end=${u.end}`);
+    const base = u.start;
+    // convert rune offsets to UTF-16 indices relative to chunk: data-off uses chunk-relative rune offsets
+    html = format.value === "md" ? renderMarkdown(r.text, 0) : renderText(r.text, 0);
+    unitCache.set(i, { html: addOffsets(html, r.text, base), text: r.text, start: base });
+  }
+  if (unitCache.size > 8) unitCache.delete(unitCache.keys().next().value);
+  return unitCache.get(i);
+}
+
+// data-off currently holds UTF-16 index within the chunk; convert to absolute rune offset.
+function addOffsets(html, text, baseRune) {
+  const map = [];
+  let r = 0;
+  for (let i = 0; i < text.length; ) {
+    map[i] = r;
+    const c = text.codePointAt(i);
+    i += c > 0xffff ? 2 : 1;
+    r++;
+  }
+  map[text.length] = r;
+  return html.replace(/data-off="(\d+)"/g, (_, n) => `data-off="${baseRune + (map[+n] ?? 0)}"`);
+}
+
+const measureHost = document.createElement("div");
+function layoutUnit(html) {
+  measureHost.className = "vr-flow vr-measure " + (format.value === "epub" ? "is-epub" : "");
+  Object.assign(measureHost.style, {
+    position: "fixed", left: "-100000px", top: "0", visibility: "hidden",
+    width: pageW.value - padX.value * 2 + "px",
+    height: pageH.value - padY.value * 2 + "px",
+    columnWidth: colW.value + "px",
+    columnGap: COL_GAP + "px", columnFill: "auto",
+  });
+  measureHost.innerHTML = html;
+  if (!measureHost.parentNode) document.body.appendChild(measureHost);
+  const stride = colStride.value;
+  const pages = Math.max(1, Math.round((measureHost.scrollWidth + COL_GAP) / stride));
+  return { pages, colW: colW.value, stride };
+}
+
+// Find rune offset at the start of a page within the laid-out unit.
+function offsetAtPage(page) {
+  const stride = colStride.value;
+  const hostRect = measureHost.getBoundingClientRect();
+  const left = hostRect.left + page * stride;
+  const walker = document.createTreeWalker(measureHost, NodeFilter.SHOW_ELEMENT);
+  let best = null;
+  let n;
+  while ((n = walker.nextNode())) {
+    if (!n.hasAttribute || !n.hasAttribute("data-off")) continue;
+    const r = n.getBoundingClientRect();
+    const col = Math.floor((r.left - hostRect.left + 2) / stride);
+    if (col >= page && (best === null || col < best.col)) best = { col, off: +n.getAttribute("data-off") };
+    if (col === page) break;
+  }
+  void left;
+  return best ? best.off : null;
+}
+
+function pageForOffset(off) {
+  const stride = colStride.value;
+  const hostRect = measureHost.getBoundingClientRect();
+  const walker = document.createTreeWalker(measureHost, NodeFilter.SHOW_ELEMENT);
+  let page = 0;
+  let n;
+  let prevOff = -1;
+  while ((n = walker.nextNode())) {
+    if (!n.hasAttribute || !n.hasAttribute("data-off")) continue;
+    const o = +n.getAttribute("data-off");
+    if (o > off) break;
+    if (o >= prevOff) {
+      prevOff = o;
+      const r = n.getBoundingClientRect();
+      page = Math.max(0, Math.floor((r.left - hostRect.left + 2) / stride));
+      // If the element spans multiple columns and the offset is inside, refine by text position.
+      if (n.textContent && r.width > colW.value) {
+        const rr = document.createRange();
+        rr.selectNodeContents(n);
+        const rects = [...rr.getClientRects()];
+        if (rects.length) page = Math.max(0, Math.floor((rects[rects.length - 1].left - hostRect.left + 2) / stride)) >= page ? page : page;
+      }
+    }
+  }
+  return page;
+}
+
+// EPUB: compute text-character offset of page start and page for char offset.
+function epubCharAtPage(page) {
+  const stride = colStride.value;
+  const hostRect = measureHost.getBoundingClientRect();
+  const walker = document.createTreeWalker(measureHost, NodeFilter.SHOW_TEXT);
+  let count = 0;
+  let n;
+  while ((n = walker.nextNode())) {
+    const r = document.createRange();
+    r.selectNodeContents(n);
+    const rects = [...r.getClientRects()];
+    const first = rects[0];
+    if (first && Math.floor((first.left - hostRect.left + 2) / stride) >= page) return count;
+    count += n.data.length;
+  }
+  return count;
+}
+function epubPageForChar(target) {
+  const stride = colStride.value;
+  const hostRect = measureHost.getBoundingClientRect();
+  const walker = document.createTreeWalker(measureHost, NodeFilter.SHOW_TEXT);
+  let count = 0;
+  let n;
+  while ((n = walker.nextNode())) {
+    const len = n.data.length;
+    if (count + len >= target) {
+      const idx = Math.max(0, Math.min(len - 1, target - count));
+      const r = document.createRange();
+      r.setStart(n, idx);
+      r.setEnd(n, Math.min(len, idx + 1));
+      const rect = r.getBoundingClientRect();
+      return Math.max(0, Math.floor((rect.left - hostRect.left + 2) / stride));
+    }
+    count += len;
+  }
+  return 0;
+}
+function epubAnchorPage(anchor) {
+  if (!anchor) return 0;
+  const el = measureHost.querySelector(`#${CSS.escape(anchor)}, [name="${CSS.escape(anchor)}"]`);
+  if (!el) return 0;
+  const stride = colStride.value;
+  const hostRect = measureHost.getBoundingClientRect();
+  return Math.max(0, Math.floor((el.getBoundingClientRect().left - hostRect.left + 2) / stride));
+}
+
+// ---------- rendering current page ----------
+let pageOffsets = []; // rune/char offset at start of each page in current unit
+
+async function showUnit(i, page, opts = {}) {
+  unitIndex.value = i;
+  if (format.value === "pdf") {
+    updatePercent();
+    currentImage.value = await pdfImage(i + 1);
+    currentHtml.value = "";
+    prefetchPdf(i + 1);
+    if (!opts.silent) scheduleSave();
+    return;
+  }
+  const u = await loadUnit(i);
+  const { pages } = layoutUnit(u.html);
+  unitPages.value[i] = pages;
+  unitPages.value = [...unitPages.value];
+  pageOffsets = [];
+  for (let p = 0; p < pages; p++) {
+    pageOffsets.push(format.value === "epub" ? epubCharAtPage(p) : offsetAtPage(p));
+  }
+  if (opts.offset != null) {
+    page = format.value === "epub" ? epubPageForChar(opts.offset) : pageForOffset(opts.offset);
+  }
+  if (opts.anchor != null) page = epubAnchorPage(opts.anchor);
+  if (opts.last) page = pages - 1;
+  page = Math.max(0, Math.min(pages - 1, page || 0));
+  pageInUnit.value = page;
+  unitHtml.value = u.html;
+  currentHtml.value = u.html;
+  currentImage.value = "";
+  shift.value = page * colStride.value;
+  applyShift();
+  updatePercent();
+  if (!opts.silent) scheduleSave();
+}
+
+function applyShift() {
+  nextTick(() => {
+    const flows = stage.value?.querySelectorAll(".vr-current .vr-flow");
+    flows && flows.forEach((f) => { f.style.transform = `translateX(${-shift.value}px)`; });
+  });
+}
+const contentShiftStyle = computed(() => ({ transform: `translateX(${-shift.value}px)` }));
+
+// The flow element is translated via CSS variable for both current and under pages.
+function setFlowShift(sel, px) {
+  const flows = stage.value?.querySelectorAll(sel);
+  flows && flows.forEach((f) => { f.style.transform = `translateX(${-px}px)`; });
+}
+
+async function showPageInUnit(page) {
+  pageInUnit.value = page;
+  shift.value = page * colStride.value;
+  await nextTick();
+  setFlowShift(".vr-current .vr-flow", shift.value);
+  updatePercent();
+  scheduleSave();
+}
+
+function updatePercent() {
+  if (format.value === "pdf") {
+    const t = manifest.value?.pages || 1;
+    percent.value = Math.min(1, (unitIndex.value + 1) / t);
+    return;
+  }
+  const pagesInU = Math.max(1, unitPages.value[unitIndex.value] || 1);
+  const atEnd = unitIndex.value >= units.value.length - 1 && pageInUnit.value >= pagesInU - 1;
+  if (atEnd) { percent.value = 1; return; }
+  const total = totalChars.value;
+  if (total > 0) {
+    const rawNext = pageOffsets[pageInUnit.value + 1];
+    const nextOff = rawNext != null ? (format.value === "epub" ? epubBase.value + rawNext : rawNext) : null;
+    const curOff = currentOffset();
+    const pos = nextOff != null ? Math.max(curOff, Math.round((curOff + nextOff) / 2)) : curOff;
+    percent.value = Math.min(1, Math.max(0, pos / total));
+    return;
+  }
+  // Fallback estimate before exact character counts finish (e.g. EPUB initial open)
+  const chTotal = Math.max(1, units.value.length);
+  percent.value = Math.min(1, Math.max(0, (unitIndex.value + (pageInUnit.value + 1) / pagesInU) / chTotal));
+}
+const totalChars = ref(0);
+
+function currentOffset() {
+  if (format.value === "epub") {
+    // global char estimate: chapters before * average unknown; use chapter index + fraction
+    const within = pageOffsets[pageInUnit.value] || 0;
+    return epubBase.value + within;
+  }
+  const off = pageOffsets[pageInUnit.value];
+  if (off != null) return off;
+  return units.value[unitIndex.value]?.start || 0;
+}
+const epubBase = ref(0);
+const epubCharCounts = ref([]);
+
+// ---------- navigation ----------
+async function goNext() {
+  if (format.value === "pdf") {
+    if (unitIndex.value + 1 < manifest.value.pages) await showUnit(unitIndex.value + 1, 0);
+    return;
+  }
+  if (pageInUnit.value + 1 < (unitPages.value[unitIndex.value] || 1)) {
+    await showPageInUnit(pageInUnit.value + 1);
+  } else if (unitIndex.value + 1 < units.value.length) {
+    await showUnit(unitIndex.value + 1, 0);
+  }
+}
+async function goPrev() {
+  if (format.value === "pdf") {
+    if (unitIndex.value > 0) await showUnit(unitIndex.value - 1, 0);
+    return;
+  }
+  if (pageInUnit.value > 0) {
+    await showPageInUnit(pageInUnit.value - 1);
+  } else if (unitIndex.value > 0) {
+    await showUnit(unitIndex.value - 1, 0, { last: true });
+  }
+}
+
+// Prepare the page underneath during a turn.
+async function prepareUnder(dir) {
+  const stride = colStride.value;
+  underImage.value = "";
+  if (format.value === "pdf") {
+    const p = unitIndex.value + 1 + dir;
+    if (p < 1 || p > manifest.value.pages) return false;
+    underImage.value = await pdfImage(p);
+    return true;
+  }
+  if (dir > 0) {
+    if (pageInUnit.value + 1 < (unitPages.value[unitIndex.value] || 1)) {
+      underHtml.value = currentHtml.value;
+      underShift.value = (pageInUnit.value + 1) * stride;
+    } else if (unitIndex.value + 1 < units.value.length) {
+      const u = await loadUnit(unitIndex.value + 1);
+      underHtml.value = u.html;
+      underShift.value = 0;
+    } else return false;
+  } else {
+    if (pageInUnit.value > 0) {
+      underHtml.value = currentHtml.value;
+      underShift.value = (pageInUnit.value - 1) * stride;
+    } else if (unitIndex.value > 0) {
+      const u = await loadUnit(unitIndex.value - 1);
+      const { pages } = layoutUnit(u.html);
+      unitPages.value[unitIndex.value - 1] = pages;
+      underHtml.value = u.html;
+      underShift.value = (pages - 1) * stride;
+      // restore measurement of current unit
+      layoutUnit(currentHtml.value);
+    } else return false;
+  }
+  await nextTick();
+  setFlowShift(".vr-under .vr-flow", underShift.value);
+  setFlowShift(".vr-current .vr-flow", shift.value);
+  return true;
+}
+
+// ---------- page turn animation ----------
+const turning = ref(false);
+const turnDir = ref(1);
+const turnProgress = ref(0); // 0..1
+const animating = ref(false);
+
+const currentStyle = computed(() => {
+  if (!turning.value) return {};
+  const p = turnProgress.value;
+  if (turnDir.value > 0) {
+    // Forward: peel current page from right to left, revealing next page underneath on the right.
+    return { clipPath: `inset(0 ${p * 100}% 0 0)` };
+  }
+  // Backward: pull previous page in from left to right, covering current page from the left.
+  return { clipPath: `inset(0 0 0 ${p * 100}%)` };
+});
+const flapStyle = computed(() => {
+  const p = turnProgress.value;
+  const w = pageW.value;
+  const fold = turnDir.value > 0 ? w * (1 - p) : w * p;
+  const flapW = Math.min(w * 0.45, Math.max(22, w * 0.16 * Math.sin(Math.PI * p) + 18));
+  const left = fold - flapW;
+  return {
+    width: flapW + "px",
+    transform: `translateX(${left}px)`,
+    background: "linear-gradient(90deg, rgba(0,0,0,.16), rgba(255,255,255,.55) 38%, rgba(0,0,0,.08))",
+  };
+});
+const shadeStyle = computed(() => {
+  if (!turning.value) return { opacity: 0 };
+  return { opacity: 0.22 * Math.sin(Math.PI * turnProgress.value) };
+});
+const castStyle = computed(() => {
+  const p = turnProgress.value;
+  const w = pageW.value;
+  const fold = turnDir.value > 0 ? w * (1 - p) : w * p;
+  return {
+    transform: `translateX(${fold}px)`,
+    background: "linear-gradient(90deg, rgba(0,0,0,.28), transparent)",
+  };
+});
+
+async function turn(dir) {
+  if (animating.value || loading.value || error.value) return;
+  animating.value = true;
+  try {
+    const ok = await prepareUnder(dir);
+    if (!ok) return;
+    turning.value = true;
+    turnDir.value = dir;
+    await animate(0, 1, 420);
+    await finishTurn(dir);
+  } finally {
+    turning.value = false;
+    animating.value = false;
+  }
+}
+
+function animate(from, to, ms) {
+  return new Promise((resolve) => {
+    const t0 = performance.now();
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / ms);
+      const e = 1 - Math.pow(1 - k, 3);
+      turnProgress.value = from + (to - from) * e;
+      if (k < 1) requestAnimationFrame(step);
+      else resolve();
+    };
+    turnProgress.value = from;
+    requestAnimationFrame(step);
+  });
+}
+
+async function finishTurn(dir) {
+  if (dir > 0) await goNext();
+  else await goPrev();
+  await nextTick();
+  setFlowShift(".vr-current .vr-flow", shift.value);
+}
+
+// pointer / swipe
+let drag = null;
+function onPointerDown(e) {
+  if (animating.value || loading.value || error.value) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  drag = { x: e.clientX, y: e.clientY, t: performance.now(), dir: 0, active: false, id: e.pointerId };
+}
+async function onPointerMove(e) {
+  if (!drag || animating.value) return;
+  const dx = e.clientX - drag.x;
+  const dy = e.clientY - drag.y;
+  if (!drag.active) {
+    if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy)) return;
+    const dir = dx < 0 ? 1 : -1;
+    const ok = await prepareUnder(dir);
+    if (!ok) { drag = null; return; }
+    drag.dir = dir;
+    drag.active = true;
+    turning.value = true;
+    turnDir.value = dir;
+    try { stage.value.setPointerCapture(e.pointerId); } catch {}
+  }
+  const p = Math.min(1, Math.abs(dx) / pageW.value);
+  turnProgress.value = p;
+}
+async function onPointerUp(e) {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  if (!d.active) {
+    // tap
+    const rect = stage.value.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    if (x < rect.width * 0.3) turn(-1);
+    else if (x > rect.width * 0.7) turn(1);
+    else sidebar.value = false;
+    return;
+  }
+  animating.value = true;
+  try {
+    if (turnProgress.value > 0.3) {
+      await animate(turnProgress.value, 1, 260 * (1 - turnProgress.value) + 60);
+      await finishTurn(d.dir);
+    } else {
+      await animate(turnProgress.value, 0, 200);
+    }
+  } finally {
+    turning.value = false;
+    animating.value = false;
+  }
+}
+
+function onKey(e) {
+  if (e.target && /input|textarea/i.test(e.target.tagName)) return;
+  if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") { e.preventDefault(); turn(1); }
+  else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); turn(-1); }
+  else if (e.key === "Escape") { if (sidebar.value) sidebar.value = false; else close(); }
+}
+
+// ---------- progress ----------
+let restored = false;
+let saveTimer = null;
+let lastSaved = "";
+
+function locationString() {
+  if (format.value === "pdf") return `p:${unitIndex.value + 1}`;
+  if (format.value === "epub") return `e:${unitIndex.value}:${pageOffsets[pageInUnit.value] || 0}`;
+  return `c:${currentOffset()}`;
+}
+
+function scheduleSave() {
+  if (!restored) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => saveProgress(false), 800);
+}
+
+function saveProgress(flush) {
+  if (!restored) return;
+  clearTimeout(saveTimer);
+  const body = JSON.stringify({ location: locationString(), progress: percent.value });
+  if (!flush && body === lastSaved) return;
+  lastSaved = body;
+  const url = `/api/books/${props.book.id}/progress`;
+  if (flush && navigator.sendBeacon) {
+    // sendBeacon cannot set headers; use fetch keepalive with auth header.
+  }
+  fetch(url, { method: "PUT", headers: { ...authHeaders(), "Content-Type": "application/json" }, body, keepalive: true }).catch(() => {});
+}
+
+function onVisibility() {
+  if (document.visibilityState === "hidden") saveProgress(true);
+}
+
+async function restore() {
+  const loc = manifest.value.location || "";
+  try {
+    if (format.value === "pdf") {
+      let page = 1;
+      const m = loc.match(/^p:(\d+)/);
+      if (m) page = +m[1];
+      else if (manifest.value.progress > 0) page = Math.round(manifest.value.progress * manifest.value.pages) || 1;
+      page = Math.max(1, Math.min(manifest.value.pages, page));
+      await showUnit(page - 1, 0, { silent: true });
+    } else if (format.value === "epub") {
+      let ch = 0, off = 0;
+      const m = loc.match(/^e:(\d+):(\d+)/);
+      if (m) { ch = +m[1]; off = +m[2]; }
+      else if (/^epubcfi/.test(loc)) {
+        // legacy CFI from the old reader: map spine index if present
+        const s = loc.match(/\/(\d+)(?:\[.*\])?!/);
+        if (s) ch = Math.max(0, Math.floor(+s[1] / 2) - 1);
+      }
+      ch = Math.max(0, Math.min(units.value.length - 1, ch));
+      computeEpubBase(ch);
+      await showUnit(ch, 0, { offset: off, silent: true });
+    } else {
+      let off = 0;
+      const m = loc.match(/^c:(\d+)/);
+      if (m) off = +m[1];
+      else if (!loc && manifest.value.progress > 0) off = Math.floor(manifest.value.progress * totalChars.value);
+      let ui = 0;
+      for (let i = 0; i < units.value.length; i++) if (units.value[i].start <= off) ui = i;
+      await showUnit(ui, 0, { offset: off, silent: true });
+    }
+  } finally {
+    restored = true;
+    updatePercent();
+  }
+}
+
+function computeEpubBase(ch) {
+  let base = 0;
+  for (let i = 0; i < ch; i++) base += epubCharCounts.value[i] || 0;
+  epubBase.value = base;
+}
+
+// ---------- TOC ----------
+const toc = ref([]);
+const tocScroll = ref(0);
+const visibleToc = computed(() => {
+  const start = Math.max(0, Math.floor(tocScroll.value / TOC_ROW) - 8);
+  const count = 40;
+  return toc.value.slice(start, start + count).map((t, k) => ({ ...t, i: start + k }));
+});
+function onTocScroll(e) { tocScroll.value = e.target.scrollTop; }
+const currentToc = computed(() => {
+  let idx = -1;
+  if (format.value === "pdf") {
+    toc.value.forEach((t, i) => { if (t.page && t.page <= unitIndex.value + 1) idx = i; });
+  } else if (format.value === "epub") {
+    toc.value.forEach((t, i) => { if (t.chapter >= 0 && t.chapter <= unitIndex.value) idx = i; });
+  } else {
+    const off = currentOffset();
+    toc.value.forEach((t, i) => { if (t.offset <= off) idx = i; });
+  }
+  return idx;
+});
+
+async function gotoToc(it) {
+  sidebar.value = false;
+  if (format.value === "pdf") {
+    if (it.page) await showUnit(Math.max(0, it.page - 1), 0);
+  } else if (format.value === "epub") {
+    if (it.chapter >= 0) {
+      computeEpubBase(it.chapter);
+      await showUnit(it.chapter, 0, { anchor: it.anchor || "" });
+    }
+  } else {
+    let ui = 0;
+    for (let i = 0; i < units.value.length; i++) if (units.value[i].start <= it.offset) ui = i;
+    await showUnit(ui, 0, { offset: it.offset });
+  }
+}
+
+watch(sidebar, async (open) => {
+  if (!open) return;
+  await nextTick();
+  const el = tocEl.value;
+  if (!el) return;
+  const i = currentToc.value;
+  if (i < 0) return;
+  el.scrollTop = Math.max(0, i * TOC_ROW - el.clientHeight / 2 + TOC_ROW / 2);
+  tocScroll.value = el.scrollTop;
+});
+
+const jumpInput = ref("");
+async function ensureUnitCounted(i) {
+  if (unitPages.value[i] != null) return unitPages.value[i];
+  try {
+    const u = await loadUnit(i);
+    const { pages } = layoutUnit(u.html);
+    unitPages.value[i] = pages;
+    if (format.value === "epub") {
+      const walker = document.createTreeWalker(measureHost, NodeFilter.SHOW_TEXT);
+      let c = 0, node;
+      while ((node = walker.nextNode())) c += node.data.length;
+      epubCharCounts.value[i] = c;
+    }
+    unitPages.value = [...unitPages.value];
+    return pages;
+  } catch {
+    unitPages.value[i] = 1;
+    unitPages.value = [...unitPages.value];
+    return 1;
+  }
+}
+
+async function jumpPage() {
+  const n = parseInt(jumpInput.value, 10);
+  if (!n || n < 1) return;
+  jumpInput.value = "";
+  sidebar.value = false;
+  if (format.value === "pdf") {
+    const target = Math.min(n, manifest.value?.pages || n);
+    await showUnit(target - 1, 0);
+    return;
+  }
+  let acc = 0;
+  for (let i = 0; i < units.value.length; i++) {
+    const pc = await ensureUnitCounted(i);
+    if (n <= acc + pc || i === units.value.length - 1) {
+      if (format.value === "epub") computeEpubBase(i);
+      await showUnit(i, Math.min(pc - 1, Math.max(0, n - acc - 1)));
+      return;
+    }
+    acc += pc;
+  }
+}
+
+// Background: count pages of all units so total pages and jumps are accurate.
+let bgCancelled = false;
+async function countAllUnits() {
+  for (let i = 0; i < units.value.length && !bgCancelled; i++) {
+    if (unitPages.value[i]) continue;
+    try {
+      const u = await loadUnit(i);
+      const { pages } = layoutUnit(u.html);
+      unitPages.value[i] = pages;
+      if (format.value === "epub") {
+        const walker = document.createTreeWalker(measureHost, NodeFilter.SHOW_TEXT);
+        let c = 0, n;
+        while ((n = walker.nextNode())) c += n.data.length;
+        epubCharCounts.value[i] = c;
+      }
+      unitPages.value = [...unitPages.value];
+    } catch { unitPages.value[i] = 1; }
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  if (!bgCancelled && format.value !== "pdf") {
+    if (format.value === "epub") {
+      totalChars.value = epubCharCounts.value.reduce((a, b) => a + (b || 0), 0);
+      computeEpubBase(unitIndex.value);
+    }
+    // restore measurement host to current unit
+    layoutUnit(currentHtml.value);
+    updatePercent();
+  }
+}
+
+// ---------- lifecycle ----------
+let resizeTimer = null;
+async function onResize() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(async () => {
+    const off = format.value === "pdf" ? null : (format.value === "epub" ? pageOffsets[pageInUnit.value] || 0 : currentOffset());
+    measure();
+    if (loading.value || error.value) return;
+    if (format.value === "pdf") {
+      await showUnit(unitIndex.value, 0);
+    } else {
+      unitPages.value = units.value.map(() => null);
+      if (format.value === "epub") computeEpubBase(unitIndex.value);
+      await showUnit(unitIndex.value, 0, { offset: off, silent: true });
+      countAllUnits();
+    }
+  }, 200);
+}
+
+async function close() {
+  saveProgress(true);
+  emit("close");
+}
+
+function onPageHide() { saveProgress(true); }
+
+onMounted(async () => {
+  measure();
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("resize", onResize);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", onPageHide);
+  try {
+    const m = await getJSON(`/api/reader/${props.book.id}`);
+    manifest.value = m;
+    if (format.value === "pdf") {
+      units.value = Array.from({ length: m.pages }, (_, i) => i);
+      toc.value = (m.toc || []).map((t) => ({ title: t.title, page: t.page, level: t.level || 0 }));
+    } else if (format.value === "epub") {
+      units.value = (m.chapters || []).map((c) => ({ index: c.index }));
+      toc.value = (m.toc || []).map((t) => ({ title: t.title, chapter: t.chapter, anchor: t.anchor, level: t.level || 0 }));
+    } else if (format.value === "txt" || format.value === "md") {
+      totalChars.value = m.total_chars || 0;
+      const chs = m.toc || [];
+      const us = [];
+      if (!chs.length || chs[0].offset > 0) us.push({ start: 0, end: chs.length ? chs[0].offset : totalChars.value });
+      chs.forEach((c, i) => us.push({ start: c.offset, end: i + 1 < chs.length ? chs[i + 1].offset : totalChars.value }));
+      // Split very long chapters so one layout pass never handles a huge block.
+      const MAX_UNIT = 30000;
+      const split = [];
+      for (const u of us) {
+        if (u.end - u.start <= MAX_UNIT) { split.push(u); continue; }
+        for (let st = u.start; st < u.end; st += MAX_UNIT) split.push({ start: st, end: Math.min(u.end, st + MAX_UNIT) });
+      }
+      units.value = split;
+      toc.value = chs.map((c) => ({ title: c.title, offset: c.offset, level: c.level || 0 }));
+    } else {
+      throw new Error("该格式暂不支持在线阅读");
+    }
+    unitPages.value = units.value.map(() => null);
+    loading.value = false;
+    await nextTick();
+    measure();
+    await restore();
+    if (format.value !== "pdf") countAllUnits();
+  } catch (e) {
+    loading.value = false;
+    error.value = e.message || "打开失败";
+  }
+});
+
+onBeforeUnmount(() => {
+  bgCancelled = true;
+  saveProgress(true);
+  window.removeEventListener("keydown", onKey);
+  window.removeEventListener("resize", onResize);
+  document.removeEventListener("visibilitychange", onVisibility);
+  window.removeEventListener("pagehide", onPageHide);
+  measureHost.remove();
+  for (const p of pdfImages.values()) p.then((u) => URL.revokeObjectURL(u)).catch(() => {});
+});
+</script>
+<style>
+.vr { position: fixed; inset: 0; z-index: 200; display: flex; flex-direction: column; background: var(--vr-bg); color: var(--vr-fg); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+.vr.theme-paper { --vr-bg: #efe8dc; --vr-page: #fbf7f0; --vr-fg: #2b2620; --vr-bar: #f6f0e6; --vr-border: #e2d6c3; --vr-accent: #6b4eff; }
+.vr.theme-sepia { --vr-bg: #e9dfc6; --vr-page: #f4ecd8; --vr-fg: #3b2f1e; --vr-bar: #efe5cf; --vr-border: #d9cca8; --vr-accent: #8a5a2b; }
+.vr.theme-night { --vr-bg: #0f0f12; --vr-page: #1b1b20; --vr-fg: #d6d6dc; --vr-bar: #18181d; --vr-border: #2c2c35; --vr-accent: #a78bfa; }
+.vr-bar { height: 50px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; background: var(--vr-bar); border-bottom: 1px solid var(--vr-border); gap: 8px; }
+.vr-left, .vr-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.vr-title { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vr-btn { border: none; background: transparent; color: inherit; width: 38px; height: 38px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-size: 24px; cursor: pointer; }
+.vr-btn:hover { background: rgba(127,127,127,.14); }
+.vr-btn:disabled { opacity: .3; cursor: default; }
+.vr-stage { flex: 1; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.vr-msg { font-size: 15px; opacity: .75; }
+.vr-book { position: relative; overflow: hidden; background: var(--vr-page); box-shadow: 0 6px 28px rgba(40,30,20,.16); }
+.vr-page { position: absolute; inset: 0; background: var(--vr-page); overflow: hidden; }
+.vr-under { z-index: 1; }
+.vr-current { z-index: 2; }
+.vr-content { position: absolute; overflow: hidden; box-sizing: border-box; }
+.vr-img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+.theme-night .vr-img { filter: invert(.9) hue-rotate(180deg); }
+.vr-flow { column-gap: 0; column-fill: auto; overflow: visible; font-size: 18px; line-height: 1.85; text-align: justify; word-break: break-word; will-change: transform; }
+.vr-flow p { margin: 0 0 .55em; text-indent: 0; }
+.vr-flow h1, .vr-flow h2, .vr-flow h3, .vr-flow h4 { line-height: 1.35; margin: .6em 0 .5em; break-after: avoid; }
+.vr-flow h1 { font-size: 1.5em; } .vr-flow h2 { font-size: 1.3em; } .vr-flow h3 { font-size: 1.15em; }
+.vr-flow pre { white-space: pre-wrap; background: rgba(127,127,127,.1); padding: 8px 10px; border-radius: 8px; font-size: .85em; }
+.vr-flow code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; }
+.vr-flow blockquote { margin: .5em 0; padding-left: 12px; border-left: 3px solid var(--vr-border); opacity: .9; }
+.vr-flow img, .vr-flow svg, .vr-flow image { max-width: 100%; max-height: 80vh; height: auto; }
+.vr-flow table { border-collapse: collapse; font-size: .9em; }
+.vr-flow td, .vr-flow th { border: 1px solid var(--vr-border); padding: 3px 6px; }
+.vr-flow a { color: var(--vr-accent); }
+.epub-body { font-size: 18px; }
+.vr-shade { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; }
+.vr-flap { position: absolute; top: 0; bottom: 0; left: 0; z-index: 4; pointer-events: none; box-shadow: 0 0 18px rgba(0,0,0,.18); }
+.vr-cast { position: absolute; top: 0; bottom: 0; left: 0; z-index: 3; width: 40px; pointer-events: none; }
+.vr-foot { height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; gap: 12px; background: var(--vr-bar); border-top: 1px solid var(--vr-border); font-size: 13px; }
+.vr-progress { width: 160px; height: 4px; border-radius: 2px; background: rgba(127,127,127,.22); overflow: hidden; }
+.vr-progress i { display: block; height: 100%; background: var(--vr-accent); }
+.vr-side { position: absolute; top: 0; right: 0; bottom: 0; width: min(360px, 88vw); z-index: 6; background: var(--vr-bar); border-left: 1px solid var(--vr-border); display: flex; flex-direction: column; box-shadow: -10px 0 30px rgba(0,0,0,.12); }
+.vr-side-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--vr-border); }
+.vr-jump { display: flex; align-items: center; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--vr-border); font-size: 13px; flex-wrap: wrap; }
+.vr-jump input { width: 64px; height: 32px; border: 1px solid var(--vr-border); border-radius: 8px; background: var(--vr-page); color: inherit; padding: 0 8px; }
+.vr-go { height: 32px; border: none; border-radius: 8px; background: var(--vr-accent); color: #fff; padding: 0 12px; cursor: pointer; }
+.vr-toc { flex: 1; overflow-y: auto; }
+.vr-toc-empty { padding: 20px; opacity: .6; font-size: 14px; }
+.vr-toc-item { position: absolute; left: 0; right: 0; height: 40px; border: none; background: transparent; color: inherit; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-right: 12px; text-align: left; cursor: pointer; font-size: 14px; }
+.vr-toc-item .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vr-toc-item small { opacity: .55; }
+.vr-toc-item:hover { background: rgba(127,127,127,.1); }
+.vr-toc-item.on { color: var(--vr-accent); font-weight: 700; background: rgba(107,78,255,.08); }
+.vr-side-backdrop { position: absolute; inset: 0; z-index: 5; background: rgba(0,0,0,.18); }
+.slide-enter-active, .slide-leave-active { transition: transform .22s ease; }
+.slide-enter-from, .slide-leave-to { transform: translateX(100%); }
+@media (max-width: 700px) {
+  .vr-book { box-shadow: none; }
+  .vr-progress { width: 90px; }
+  .vr-flow { font-size: 17px; }
+}
+</style>

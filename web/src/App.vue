@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { defineAsyncComponent } from "vue";
 import { api, upload, getToken, setToken, fileUrl, formatSize } from "./api.js";
+const Reader = defineAsyncComponent(() => import("./reader/Reader.vue"));
 
 const token = ref(getToken());
 const user = ref(null);
@@ -11,7 +13,7 @@ const mobileOpen = ref(false);
 const books = ref([]);
 const shelves = ref([]);
 const users = ref([]);
-const info = ref({ version: "0.2.2", total_books: 0, total_shelves: 0, webdav_configured: false });
+const info = ref({ version: "0.3.0", total_books: 0, total_shelves: 0, webdav_configured: false });
 const loading = ref(false);
 const search = ref("");
 
@@ -206,41 +208,82 @@ async function confirmDeleteShelf() {
 
 /* ---------- upload ---------- */
 const uploadOpen = ref(false);
-const uploadFile = ref(null);
-const uploadForm = reactive({ title: "", author: "", shelf_id: null });
+const uploadQueue = ref([]);
+const uploadShelf = ref(null);
 const uploadBusy = ref(false);
 const uploadErr = ref("");
-const uploadPct = ref(0);
+const dragOver = ref(false);
 const fileInput = ref(null);
+let queueSeq = 0;
+const SUPPORTED_EXT = ["pdf", "epub", "txt", "md", "mobi", "azw3"];
 function openUpload() {
-  uploadFile.value = null; uploadErr.value = ""; uploadPct.value = 0;
-  uploadForm.title = ""; uploadForm.author = "";
-  uploadForm.shelf_id = shelves.value[0]?.id ?? null;
+  uploadQueue.value = []; uploadErr.value = "";
+  uploadShelf.value = shelves.value[0]?.id ?? null;
   uploadOpen.value = true;
 }
+function addFiles(list) {
+  for (const f of Array.from(list || [])) {
+    const ext = (f.name.split(".").pop() || "").toLowerCase();
+    uploadQueue.value.push({
+      key: ++queueSeq, file: f, name: f.name, size: f.size,
+      title: f.name.replace(/\.[^.]+$/, ""), author: "",
+      status: SUPPORTED_EXT.includes(ext) ? "pending" : "unsupported",
+      progress: 0, error: SUPPORTED_EXT.includes(ext) ? "" : "不支持的格式",
+    });
+  }
+}
 function onFilePicked(e) {
-  const f = e.target.files && e.target.files[0];
-  if (!f) return;
-  uploadFile.value = f;
-  uploadForm.title = f.name.replace(/\.[^.]+$/, "");
+  addFiles(e.target.files);
   e.target.value = "";
 }
-async function doUpload() {
-  if (!uploadFile.value) return;
-  uploadBusy.value = true; uploadErr.value = ""; uploadPct.value = 0;
-  const fd = new FormData();
-  fd.append("file", uploadFile.value);
-  fd.append("title", uploadForm.title.trim());
-  fd.append("author", uploadForm.author.trim());
-  if (uploadForm.shelf_id) fd.append("shelf_id", String(uploadForm.shelf_id));
-  try {
-    const b = await upload("/api/books/upload", fd, (p) => { uploadPct.value = p; });
-    uploadOpen.value = false;
-    toast("已上传「" + b.title + "」");
-    await refresh();
-  } catch (e) { uploadErr.value = e.message; }
-  finally { uploadBusy.value = false; }
+function onDrop(e) {
+  dragOver.value = false;
+  if (uploadBusy.value) return;
+  addFiles(e.dataTransfer && e.dataTransfer.files);
 }
+function removeQueued(item) {
+  if (uploadBusy.value && item.status === "uploading") return;
+  uploadQueue.value = uploadQueue.value.filter((q) => q.key !== item.key);
+}
+async function uploadOne(item) {
+  item.status = "uploading"; item.progress = 0; item.error = "";
+  const fd = new FormData();
+  fd.append("file", item.file);
+  fd.append("title", item.title.trim() || item.name.replace(/\.[^.]+$/, ""));
+  fd.append("author", item.author.trim());
+  if (uploadShelf.value) fd.append("shelf_id", String(uploadShelf.value));
+  try {
+    await upload("/api/books/upload", fd, (p) => { item.progress = p; });
+    item.status = "done"; item.progress = 1;
+    return true;
+  } catch (e) {
+    item.status = "error"; item.error = e.message;
+    return false;
+  }
+}
+async function doUpload() {
+  const todo = uploadQueue.value.filter((q) => q.status === "pending" || q.status === "error");
+  if (!todo.length) return;
+  uploadBusy.value = true; uploadErr.value = "";
+  let ok = 0;
+  for (const item of todo) {
+    if (await uploadOne(item)) ok++;
+  }
+  uploadBusy.value = false;
+  await refresh();
+  const failed = uploadQueue.value.filter((q) => q.status === "error").length;
+  if (ok) toast(`已上传 ${ok} 本书`);
+  if (!failed && !uploadQueue.value.some((q) => q.status === "unsupported")) uploadOpen.value = false;
+  else if (failed) uploadErr.value = `${failed} 本上传失败，可点击重试`;
+}
+async function retryOne(item) {
+  if (uploadBusy.value) return;
+  uploadBusy.value = true;
+  const ok = await uploadOne(item);
+  uploadBusy.value = false;
+  if (ok) await refresh();
+}
+const uploadPendingCount = computed(() => uploadQueue.value.filter((q) => q.status === "pending" || q.status === "error").length);
 
 /* ---------- users ---------- */
 const createUserOpen = ref(false);
@@ -310,56 +353,23 @@ async function testWebdav() {
 }
 
 /* ---------- readers ---------- */
-const txtBook = ref(null);
-const txtContent = ref("");
-const txtLoading = ref(false);
-const txtErr = ref("");
-const readerTheme = ref("paper");
-const fontSize = ref(17);
-const frameUrl = ref("");
-let progressTimer = null;
-const txtBody = ref(null);
+const readingBook = ref(null);
 
 async function openBook(b) {
   const fmt = (b.format || "").toLowerCase();
-  if (fmt === "txt" || fmt === "md") {
-    txtBook.value = b; txtContent.value = ""; txtErr.value = ""; txtLoading.value = true;
-    try {
-      const r = await api("GET", "/api/books/" + b.id + "/text");
-      txtContent.value = r.content || "";
-      setTimeout(() => {
-        const el = txtBody.value;
-        if (el && b.progress > 0) el.scrollTop = b.progress * (el.scrollHeight - el.clientHeight);
-      }, 50);
-    } catch (e) { txtErr.value = e.message; }
-    finally { txtLoading.value = false; }
-  } else if (fmt === "epub" || fmt === "pdf") {
-    frameUrl.value = "/reader/" + fmt + "/" + b.id + "?token=" + encodeURIComponent(getToken());
+  if (["txt", "md", "epub", "pdf"].includes(fmt)) {
+    readingBook.value = b;
   } else {
     toast("该格式暂不支持在线阅读，正在下载...");
     window.open(fileUrl(b.id, true), "_blank");
   }
 }
-function onTxtScroll(e) {
-  if (!user.value || !txtBook.value) return;
-  const el = e.target;
-  clearTimeout(progressTimer);
-  progressTimer = setTimeout(() => {
-    const max = el.scrollHeight - el.clientHeight;
-    const pct = max > 0 ? el.scrollTop / max : 0;
-    api("PUT", "/api/books/" + txtBook.value.id + "/progress", { location: "", progress: pct }).catch(() => {});
-  }, 1000);
+async function closeReader() {
+  readingBook.value = null;
+  await refresh();
 }
-function closeTxt() { txtBook.value = null; refresh(); }
-function onReaderMessage(ev) {
-  if (ev.data && ev.data.type === "voiletbook-close-reader") { frameUrl.value = ""; refresh(); }
-}
-function onKey(e) {
-  if (e.key === "Escape") {
-    if (frameUrl.value) { frameUrl.value = ""; refresh(); }
-    else if (txtBook.value) closeTxt();
-  }
-}
+function onReaderMessage() {}
+function onKey() {}
 function download(b) { window.open(fileUrl(b.id, true), "_blank"); }
 
 const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCase();
@@ -684,31 +694,50 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
 
     <!-- Upload -->
     <div v-if="uploadOpen" class="overlay" @click.self="!uploadBusy && (uploadOpen = false)">
-      <div class="dialog">
+      <div class="dialog upload-dialog">
         <h3>上传电子书</h3>
         <div class="body">
-          <div class="drop" @click="fileInput.click()">
+          <div class="drop" :class="{ over: dragOver }" @click="fileInput.click()"
+               @dragover.prevent="dragOver = true" @dragleave.prevent="dragOver = false" @drop.prevent="onDrop">
             <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
             <div>
-              <div class="t">{{ uploadFile ? uploadFile.name : "点击选择电子书文件" }}</div>
-              <div class="s">{{ uploadFile ? formatSize(uploadFile.size) : "支持 PDF、EPUB、TXT、MD、MOBI、AZW3" }}</div>
+              <div class="t">点击选择文件，或把文件拖到这里</div>
+              <div class="s">支持一次选择多本 · PDF、EPUB、TXT、MD、MOBI、AZW3 · 单本最大 2GB</div>
             </div>
           </div>
-          <input ref="fileInput" type="file" accept=".pdf,.epub,.txt,.md,.mobi,.azw3" hidden @change="onFilePicked" />
-          <div class="field"><label>书名</label><input class="input" v-model="uploadForm.title" /></div>
-          <div class="field"><label>作者（可选）</label><input class="input" v-model="uploadForm.author" /></div>
-          <div class="field"><label>放入书架</label>
+          <input ref="fileInput" type="file" multiple accept=".pdf,.epub,.txt,.md,.mobi,.azw3" hidden @change="onFilePicked" />
+          <div v-if="uploadQueue.length" class="queue">
+            <div v-for="q in uploadQueue" :key="q.key" class="queue-item" :class="'st-' + q.status">
+              <div class="queue-fields">
+                <input class="input" v-model="q.title" placeholder="书名" :disabled="q.status === 'done' || q.status === 'uploading'" aria-label="书名" />
+                <input class="input" v-model="q.author" placeholder="作者（可选）" :disabled="q.status === 'done' || q.status === 'uploading'" aria-label="作者" />
+              </div>
+              <div class="queue-meta">
+                <span class="queue-name" :title="q.name">{{ q.name }} · {{ formatSize(q.size) }}</span>
+                <span class="queue-state">
+                  <template v-if="q.status === 'done'">已上传</template>
+                  <template v-else-if="q.status === 'uploading'">{{ Math.round(q.progress * 100) }}%</template>
+                  <template v-else-if="q.status === 'error'">失败：{{ q.error }}</template>
+                  <template v-else-if="q.status === 'unsupported'">{{ q.error }}</template>
+                  <template v-else>等待上传</template>
+                </span>
+                <button v-if="q.status === 'error'" class="btn small" :disabled="uploadBusy" @click="retryOne(q)">重试</button>
+                <button v-if="q.status !== 'uploading' && q.status !== 'done'" class="icon-btn" title="移除" aria-label="移除" @click="removeQueued(q)">✕</button>
+              </div>
+              <div v-if="q.status === 'uploading' || q.status === 'done'" class="bar"><i :style="{ width: Math.round(q.progress * 100) + '%' }"></i></div>
+            </div>
+          </div>
+          <div class="field"><label>放入书架（全部）</label>
             <div class="chips">
-              <button type="button" class="pick" :class="{ on: !uploadForm.shelf_id }" @click="uploadForm.shelf_id = null">未分类</button>
-              <button type="button" v-for="s in shelves" :key="s.id" class="pick" :class="{ on: uploadForm.shelf_id === s.id }" @click="uploadForm.shelf_id = s.id">{{ s.name }}</button>
+              <button type="button" class="pick" :class="{ on: !uploadShelf }" @click="uploadShelf = null">未分类</button>
+              <button type="button" v-for="s in shelves" :key="s.id" class="pick" :class="{ on: uploadShelf === s.id }" @click="uploadShelf = s.id">{{ s.name }}</button>
             </div>
           </div>
-          <div v-if="uploadBusy" class="bar"><i :style="{ width: Math.round(uploadPct * 100) + '%' }"></i></div>
           <p v-if="uploadErr" class="err">{{ uploadErr }}</p>
         </div>
         <div class="actions">
-          <button class="btn ghost" :disabled="uploadBusy" @click="uploadOpen = false">取消</button>
-          <button class="btn" :disabled="uploadBusy || !uploadFile || !uploadForm.title.trim()" @click="doUpload">{{ uploadBusy ? "正在上传到 WebDAV..." : "开始上传" }}</button>
+          <button class="btn ghost" :disabled="uploadBusy" @click="uploadOpen = false">{{ uploadQueue.some((q) => q.status === 'done') ? '完成' : '取消' }}</button>
+          <button class="btn" :disabled="uploadBusy || !uploadPendingCount" @click="doUpload">{{ uploadBusy ? "正在上传..." : (uploadQueue.length > 1 ? `上传 ${uploadPendingCount} 本` : "开始上传") }}</button>
         </div>
       </div>
     </div>
@@ -775,33 +804,7 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
       </div>
     </div>
 
-    <!-- TXT reader -->
-    <div v-if="txtBook" class="reader" :class="'theme-' + readerTheme">
-      <div class="reader-bar">
-        <div style="display:flex;align-items:center;gap:6px;min-width:0">
-          <button class="icon-btn" style="color:inherit" @click="closeTxt" title="返回书库"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg></button>
-          <span class="rt">{{ txtBook.title }}</span>
-        </div>
-        <div class="reader-tools">
-          <button @click="fontSize = Math.max(13, fontSize - 2)">A-</button>
-          <button @click="fontSize = Math.min(28, fontSize + 2)">A+</button>
-          <button :class="{ on: readerTheme === 'paper' }" @click="readerTheme = 'paper'">纸张</button>
-          <button :class="{ on: readerTheme === 'sepia' }" @click="readerTheme = 'sepia'">护眼</button>
-          <button :class="{ on: readerTheme === 'night' }" @click="readerTheme = 'night'">夜间</button>
-          <button @click="download(txtBook)" title="下载">下载</button>
-        </div>
-      </div>
-      <div class="reader-body" ref="txtBody" @scroll="onTxtScroll">
-        <div v-if="txtLoading" class="loading">加载中...</div>
-        <div v-else-if="txtErr" class="loading">{{ txtErr }}</div>
-        <div v-else class="reader-text" :style="{ fontSize: fontSize + 'px', lineHeight: 1.75 }">{{ txtContent }}</div>
-      </div>
-    </div>
-
-    <!-- EPUB / PDF reader frame -->
-    <div v-if="frameUrl" class="reader-frame">
-      <iframe :src="frameUrl" title="阅读器"></iframe>
-    </div>
+    <Reader v-if="readingBook" :book="readingBook" @close="closeReader" />
 
     <div class="toasts"><div v-for="t in toasts" :key="t.id" class="toast">{{ t.msg }}</div></div>
   </div>

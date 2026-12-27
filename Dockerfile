@@ -16,8 +16,8 @@ COPY --from=web-builder /src/server/webdist/ ./webdist/
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /voiletbook-server .
 
 # Stage 3: Minimal runtime image
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata poppler-utils poppler-data fonts-wqy-microhei \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=go-builder /voiletbook-server /app/voiletbook-server

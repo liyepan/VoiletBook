@@ -6,18 +6,20 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type Config struct {
-	Port          string
-	DBDir         string
-	AdminUsername string
-	AdminPassword string
-	AdminEmail    string
-	JWTSecret     string
-	ScanInterval  time.Duration
+	Port             string
+	DBDir            string
+	AdminUsername    string
+	AdminPassword    string
+	AdminEmail       string
+	JWTSecret        string
+	ScanInterval     time.Duration
+	PDFCacheMaxBytes int64
 }
 
 func Load() (*Config, error) {
@@ -65,14 +67,22 @@ func Load() (*Config, error) {
 		}
 	}
 
+	pdfCache := int64(4) << 30
+	if v := strings.TrimSpace(os.Getenv("PDF_CACHE_MAX_MB")); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			pdfCache = n << 20
+		}
+	}
+
 	return &Config{
-		ScanInterval:  scanInterval,
-		Port:          port,
-		DBDir:         dbDir,
-		AdminUsername: strings.TrimSpace(adminUser),
-		AdminPassword: adminPass,
-		AdminEmail:    strings.TrimSpace(adminEmail),
-		JWTSecret:     jwtSecret,
+		PDFCacheMaxBytes: pdfCache,
+		ScanInterval:     scanInterval,
+		Port:             port,
+		DBDir:            dbDir,
+		AdminUsername:    strings.TrimSpace(adminUser),
+		AdminPassword:    adminPass,
+		AdminEmail:       strings.TrimSpace(adminEmail),
+		JWTSecret:        jwtSecret,
 	}, nil
 }
 

@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/api"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/config"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/db"
+	"git.linuxacme.com/liyepan/VoiletBook/server/internal/pdfpages"
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/scanner"
 )
 
@@ -43,6 +45,7 @@ func main() {
 	}
 
 	srv := api.NewServer(cfg, store, webFS)
+	srv.PDF = pdfpages.New(filepath.Join(cfg.DBDir, "cache", "pdf"), cfg.PDFCacheMaxBytes, 2)
 
 	// Server-side WebDAV scanning keeps the SQLite book index up to date.
 	scan := scanner.New(store, cfg.ScanInterval)

@@ -836,3 +836,14 @@ func (s *Store) ApplyScan(files []ScannedFile, scanStart time.Time) (ScanResult,
 	res.Changed = res.Added+res.Updated+res.Removed > 0
 	return res, nil
 }
+
+// BookFingerprint returns a string that changes when the stored file changes.
+func (s *Store) BookFingerprint(id int64) (string, error) {
+	var size int64
+	var mtime, etag, updated string
+	err := s.DB.QueryRow("SELECT file_size, webdav_mtime, webdav_etag, updated_at FROM books WHERE id = ?", id).Scan(&size, &mtime, &etag, &updated)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d|%s|%s|%s", size, mtime, etag, updated), nil
+}
