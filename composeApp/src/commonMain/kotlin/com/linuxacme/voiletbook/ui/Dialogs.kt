@@ -26,50 +26,28 @@ fun AuthDialog(
     busy: Boolean,
     errorMsg: String?,
     onDismiss: () -> Unit,
-    onLogin: (identifier: String, password: String) -> Unit,
-    onRegister: (email: String, password: String, nickname: String) -> Unit
+    onLogin: (identifier: String, password: String) -> Unit
 ) {
-    var isRegister by remember { mutableStateOf(false) }
     var identifier by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var nickname by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (isRegister) "注册 VoiletBook 账号" else "登录 VoiletBook", fontWeight = FontWeight.Bold)
+                Text("登录 VoiletBook", fontWeight = FontWeight.Bold)
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.widthIn(min = 340.dp)) {
-                if (!isRegister) {
-                    Text("支持使用随机生成的用户名或绑定邮箱登录。", style = MaterialTheme.typography.bodySmall, color = VoiletColors.InkSecondary)
-                    OutlinedTextField(
-                        value = identifier,
-                        onValueChange = { identifier = it },
-                        label = { Text("用户名或邮箱") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    Text("系统将自动为您分配一个随机用户名，您也可以随时使用邮箱登录。", style = MaterialTheme.typography.bodySmall, color = VoiletColors.InkSecondary)
-                    OutlinedTextField(
-                        value = email,
-                        onValueChange = { email = it },
-                        label = { Text("绑定邮箱") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = nickname,
-                        onValueChange = { nickname = it },
-                        label = { Text("昵称（可选）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                Text("支持使用用户名或绑定邮箱登录。账号由管理员创建。", style = MaterialTheme.typography.bodySmall, color = VoiletColors.InkSecondary)
+                OutlinedTextField(
+                    value = identifier,
+                    onValueChange = { identifier = it },
+                    label = { Text("用户名或邮箱") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
@@ -81,24 +59,15 @@ fun AuthDialog(
                 if (!errorMsg.isNullOrBlank()) {
                     Text(errorMsg, style = MaterialTheme.typography.bodySmall, color = VoiletColors.Danger)
                 }
-                TextButton(
-                    onClick = { isRegister = !isRegister },
-                    contentPadding = PaddingValues(0.dp)
-                ) {
-                    Text(if (isRegister) "已有账号？去登录" else "还没有账号？立即注册")
-                }
             }
         },
         confirmButton = {
             Button(
-                enabled = !busy && password.isNotBlank() && (if (isRegister) email.isNotBlank() else identifier.isNotBlank()),
-                onClick = {
-                    if (isRegister) onRegister(email.trim(), password, nickname.trim())
-                    else onLogin(identifier.trim(), password)
-                },
+                enabled = !busy && password.isNotBlank() && identifier.isNotBlank(),
+                onClick = { onLogin(identifier.trim(), password) },
                 colors = ButtonDefaults.buttonColors(containerColor = VoiletColors.Primary)
             ) {
-                Text(if (busy) "请稍候..." else if (isRegister) "注册并登录" else "登录")
+                Text(if (busy) "请稍候..." else "登录")
             }
         },
         dismissButton = {

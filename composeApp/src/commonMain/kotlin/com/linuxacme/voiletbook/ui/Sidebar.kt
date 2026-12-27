@@ -132,7 +132,7 @@ fun VoiletSidebar(
                                 )
                             } else {
                                 Text(
-                                    text = "登录 / 注册",
+                                    text = "登录",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = VoiletColors.Primary,
                                     fontWeight = FontWeight.SemiBold
@@ -175,6 +175,16 @@ fun VoiletSidebar(
                     onClick = { onSelectTab(NavTab.Shelves) }
                 )
                 Spacer(Modifier.height(6.dp))
+                if (currentUser?.isAdmin == true) {
+                    SidebarNavItem(
+                        icon = Icons.Rounded.AccountCircle,
+                        label = NavTab.Users.label,
+                        selected = selectedTab == NavTab.Users,
+                        expanded = expanded,
+                        onClick = { onSelectTab(NavTab.Users) }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
                 SidebarNavItem(
                     icon = Icons.Rounded.Settings,
                     label = NavTab.Settings.label,

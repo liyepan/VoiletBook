@@ -88,7 +88,7 @@ fun FavoritesScreen(
             EmptyBookshelfCard(
                 title = "登录后开启你的私人书房",
                 subtitle = "使用用户名或邮箱登录，收藏的电子书会以书架形式展示在这里，并自动同步阅读进度。",
-                actionText = "立即登录 / 注册",
+                actionText = "立即登录",
                 onAction = onOpenLogin
             )
         } else if (filtered.isEmpty()) {

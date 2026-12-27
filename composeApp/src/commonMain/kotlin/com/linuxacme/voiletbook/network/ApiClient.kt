@@ -39,6 +39,38 @@ object ApiClient {
         return parseOrThrow(code, body)
     }
 
+    suspend fun listUsers(token: String): List<User> {
+        val (code, body) = httpRequest("GET", "/api/admin/users", token = token)
+        return parseOrThrow(code, body)
+    }
+
+    suspend fun adminCreateUser(token: String, email: String, password: String, nickname: String): User {
+        val payload = buildJsonObject {
+            put("email", email)
+            put("password", password)
+            put("nickname", nickname)
+        }.toString()
+        val (code, body) = httpRequest("POST", "/api/admin/users", token = token, jsonBody = payload)
+        return parseOrThrow(code, body)
+    }
+
+    suspend fun adminResetPassword(token: String, userId: Long, password: String) {
+        val payload = buildJsonObject { put("password", password) }.toString()
+        val (code, body) = httpRequest("PUT", "/api/admin/users/$userId/password", token = token, jsonBody = payload)
+        if (code !in 200..299) {
+            val msg = runCatching { json.decodeFromString<ApiError>(body).error }.getOrElse { "重置密码失败" }
+            throw ApiException(msg)
+        }
+    }
+
+    suspend fun adminDeleteUser(token: String, userId: Long) {
+        val (code, body) = httpRequest("DELETE", "/api/admin/users/$userId", token = token)
+        if (code !in 200..299) {
+            val msg = runCatching { json.decodeFromString<ApiError>(body).error }.getOrElse { "删除用户失败" }
+            throw ApiException(msg)
+        }
+    }
+
     suspend fun register(email: String, password: String, nickname: String): AuthResponse {
         val payload = buildJsonObject {
             put("email", email)

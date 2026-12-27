@@ -52,7 +52,7 @@ fun SettingsScreen(
         Column {
             Text("设置", style = MaterialTheme.typography.headlineMedium, color = VoiletColors.InkPrimary)
             Spacer(Modifier.height(4.dp))
-            Text("管理个人资料与 WebDAV 电子书存储服务", style = MaterialTheme.typography.bodyMedium, color = VoiletColors.InkSecondary)
+            Text(if (currentUser?.isAdmin == true) "管理个人资料与 WebDAV 电子书存储服务" else "管理个人资料、头像与昵称", style = MaterialTheme.typography.bodyMedium, color = VoiletColors.InkSecondary)
         }
 
         // 1. Account & Profile Card
@@ -67,7 +67,7 @@ fun SettingsScreen(
                     Button(
                         onClick = onOpenLogin,
                         colors = ButtonDefaults.buttonColors(containerColor = VoiletColors.Primary)
-                    ) { Text("登录 / 注册") }
+                    ) { Text("登录") }
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -103,12 +103,9 @@ fun SettingsScreen(
             }
         }
 
-        // 2. WebDAV Configuration Card
-        SettingsCard(title = "WebDAV 图书存储配置") {
-            if (currentUser?.isAdmin != true) {
-                val statusText = if (systemInfo.webdavConfigured) "WebDAV 存储已由管理员配置就绪。" else "WebDAV 尚未配置，请使用管理员账号登录进行配置。"
-                Text(statusText, style = MaterialTheme.typography.bodyMedium, color = VoiletColors.InkSecondary)
-            } else {
+        // 2. WebDAV Configuration Card (admin only)
+        if (currentUser?.isAdmin == true) SettingsCard(title = "WebDAV 图书存储配置") {
+            run {
                 Text(
                     text = "WebDAV 账号与密码会加密保存在 SQLite 数据库中；普通用户只需登录 VoiletBook 即可无缝阅读，无需知晓 WebDAV 凭据。",
                     style = MaterialTheme.typography.bodySmall,
@@ -184,7 +181,9 @@ fun SettingsScreen(
                 StatTile("版本", "v${systemInfo.version}")
                 StatTile("藏书总数", "${systemInfo.totalBooks} 本")
                 StatTile("书架分类", "${systemInfo.totalShelves} 个")
-                StatTile("WebDAV 状态", if (systemInfo.webdavConfigured) "已配置" else "未配置")
+                if (currentUser?.isAdmin == true) {
+                    StatTile("WebDAV 状态", if (systemInfo.webdavConfigured) "已配置" else "未配置")
+                }
             }
         }
     }

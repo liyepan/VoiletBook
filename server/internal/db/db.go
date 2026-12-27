@@ -289,6 +289,53 @@ func (s *Store) GetUserByIdentifier(identifier string) (*User, error) {
 	return &u, nil
 }
 
+func (s *Store) ListUsers() ([]User, error) {
+	rows, err := s.DB.Query("SELECT id, username, email, nickname, avatar_url, role, created_at, updated_at FROM users ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, id ASC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []User{}
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &u.Nickname, &u.AvatarURL, &u.Role, &u.CreatedAt, &u.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetUserPassword(id int64, password string) error {
+	if len(password) < 6 {
+		return fmt.Errorf("密码长度至少为 6 位")
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	res, err := s.DB.Exec("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?", hash, nowISO(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteUser removes an ordinary user; favorites and reading progress cascade.
+func (s *Store) DeleteUser(id int64) error {
+	res, err := s.DB.Exec("DELETE FROM users WHERE id = ? AND role <> 'admin'", id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) UpdateUserProfile(userID int64, nickname string) (*User, error) {
 	nickname = strings.TrimSpace(nickname)
 	if nickname == "" {

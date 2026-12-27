@@ -152,20 +152,22 @@ func TestEndToEndWorkflow(t *testing.T) {
 	resp.Body.Close()
 
 	// 2. Register normal user -> random username, login by email & username
-	resp = doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]string{
+	resp = doJSON(t, "POST", ts.URL+"/api/admin/users", adminLogin.Token, map[string]string{
 		"email":    "reader@example.com",
 		"password": "password123",
 		"nickname": "爱看书的人",
 	})
 	if resp.StatusCode != 201 {
-		t.Fatalf("register failed: %d", resp.StatusCode)
+		t.Fatalf("admin create user failed: %d", resp.StatusCode)
 	}
+	var createdUser db.User
+	_ = json.NewDecoder(resp.Body).Decode(&createdUser)
+	resp.Body.Close()
 	var userReg struct {
 		Token string  `json:"token"`
 		User  db.User `json:"user"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&userReg)
-	resp.Body.Close()
+	userReg.User = createdUser
 	if !strings.HasPrefix(userReg.User.Username, "vb_") || len(userReg.User.Username) != 11 {
 		t.Fatalf("expected random vb_ username, got %q", userReg.User.Username)
 	}
@@ -181,6 +183,7 @@ func TestEndToEndWorkflow(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("login with random username failed: %d", resp.StatusCode)
 	}
+	_ = json.NewDecoder(resp.Body).Decode(&userReg)
 	resp.Body.Close()
 
 	// Update profile nickname & upload avatar

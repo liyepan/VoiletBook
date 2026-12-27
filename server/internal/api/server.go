@@ -27,7 +27,7 @@ import (
 	"golang.org/x/text/transform"
 )
 
-const AppVersion = "0.1.0"
+const AppVersion = "0.1.1"
 
 type Server struct {
 	Cfg      *config.Config
@@ -70,7 +70,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/system/info", s.handleSystemInfo)
 
 	// Auth & Profile
-	s.mux.HandleFunc("POST /api/auth/register", s.handleRegister)
+	s.mux.HandleFunc("POST /api/auth/register", s.handleRegisterDisabled) // public registration disabled since v0.1.1
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	s.mux.HandleFunc("GET /api/auth/me", s.handleMe)
 	s.mux.HandleFunc("PUT /api/me/profile", s.handleUpdateProfile)
@@ -93,6 +93,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/books/{id}/text", s.handleBookText)
 	s.mux.HandleFunc("GET /api/books/{id}/progress", s.handleGetProgress)
 	s.mux.HandleFunc("PUT /api/books/{id}/progress", s.handleSaveProgress)
+
+	// User management (admin only)
+	s.mux.HandleFunc("GET /api/admin/users", s.handleAdminListUsers)
+	s.mux.HandleFunc("POST /api/admin/users", s.handleAdminCreateUser)
+	s.mux.HandleFunc("PUT /api/admin/users/{id}/password", s.handleAdminResetPassword)
+	s.mux.HandleFunc("DELETE /api/admin/users/{id}", s.handleAdminDeleteUser)
 
 	// WebDAV Settings (admin only)
 	s.mux.HandleFunc("GET /api/settings/webdav", s.handleGetWebDAV)
@@ -174,36 +180,6 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 		"total_shelves":     shelves,
 		"total_users":       users,
 		"webdav_configured": configured,
-	})
-}
-
-func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-		Nickname string `json:"nickname"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求格式错误")
-		return
-	}
-	u, err := s.Store.CreateUser(req.Email, req.Password, req.Nickname)
-	if err != nil {
-		if errors.Is(err, db.ErrConflict) {
-			writeErr(w, http.StatusConflict, "该邮箱已被注册")
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	token, err := auth.GenerateToken(s.Cfg.JWTSecret, u.ID, u.Username, u.Role)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "生成登录凭证失败")
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"token": token,
-		"user":  u,
 	})
 }
 

@@ -1,5 +1,11 @@
 # VoiletBook
 
+## v0.1.1 更新
+
+- 新增管理员专属「用户管理」：列出用户、新建普通用户（自动分配随机用户名 vb_xxxxxxxx）、重置普通用户密码、删除普通用户。管理员账号由 Docker 环境变量管理，不能在此修改或删除。
+- 关闭公开注册：登录界面不再提供注册入口，POST /api/auth/register 返回 403。已有账号不受影响。
+- 普通用户看不到 WebDAV 配置和上传按钮；相关接口对非管理员返回 403。
+
 极轻盈的自托管私人电子书库。**JetBrains Compose Multiplatform**（Web + Android 共享架构）前端 + **Go / SQLite / WebDAV** 单二进制后端，内存占用仅 ~27 MB，彻底告别笨重的 Calibre-Web。
 
 ## 核心特性

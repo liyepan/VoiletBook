@@ -43,6 +43,8 @@ fun VoiletBookApp() {
         var uploadError by remember { mutableStateOf<String?>(null) }
 
         var deleteTargetBook by remember { mutableStateOf<Book?>(null) }
+        var managedUsers by remember { mutableStateOf<List<User>>(emptyList()) }
+        var loadingUsers by remember { mutableStateOf(false) }
 
         // Native TXT reader state
         var readingTxtBook by remember { mutableStateOf<Book?>(null) }
@@ -62,6 +64,10 @@ fun VoiletBookApp() {
                 runCatching { ApiClient.listBooks(token) }.onSuccess { allBooks = it }
                 if (token != null && currentUser?.isAdmin == true) {
                     runCatching { ApiClient.getWebDAVConfig(token!!) }.onSuccess { webdavConfig = it }
+                    runCatching { ApiClient.listUsers(token!!) }.onSuccess { managedUsers = it }
+                } else {
+                    webdavConfig = null
+                    managedUsers = emptyList()
                 }
                 loadingBooks = false
             }
@@ -81,6 +87,12 @@ fun VoiletBookApp() {
                     }
             }
             refreshAll()
+        }
+
+        LaunchedEffect(currentUser?.role) {
+            if (selectedTab == NavTab.Users && currentUser?.isAdmin != true) {
+                selectedTab = NavTab.Favorites
+            }
         }
 
         fun openBook(book: Book) {
@@ -225,6 +237,38 @@ fun VoiletBookApp() {
                                         }
                                     }
                                 )
+                                NavTab.Users -> UsersScreen(
+                                    currentUser = currentUser,
+                                    users = managedUsers,
+                                    loading = loadingUsers,
+                                    onRefresh = { refreshAll() },
+                                    onCreateUser = { email, password, nickname ->
+                                        val tok = token ?: return@UsersScreen
+                                        scope.launch {
+                                            loadingUsers = true
+                                            runCatching { ApiClient.adminCreateUser(tok, email, password, nickname) }
+                                                .onSuccess { toast("已创建用户 @" + it.username); refreshAll() }
+                                                .onFailure { toast(it.message ?: "创建用户失败") }
+                                            loadingUsers = false
+                                        }
+                                    },
+                                    onResetPassword = { user, password ->
+                                        val tok = token ?: return@UsersScreen
+                                        scope.launch {
+                                            runCatching { ApiClient.adminResetPassword(tok, user.id, password) }
+                                                .onSuccess { toast("已重置 @" + user.username + " 的密码") }
+                                                .onFailure { toast(it.message ?: "重置密码失败") }
+                                        }
+                                    },
+                                    onDeleteUser = { user ->
+                                        val tok = token ?: return@UsersScreen
+                                        scope.launch {
+                                            runCatching { ApiClient.adminDeleteUser(tok, user.id) }
+                                                .onSuccess { toast("已删除用户 @" + user.username); refreshAll() }
+                                                .onFailure { toast(it.message ?: "删除用户失败") }
+                                        }
+                                    }
+                                )
                                 NavTab.Settings -> SettingsScreen(
                                     currentUser = currentUser,
                                     systemInfo = systemInfo,
@@ -324,23 +368,6 @@ fun VoiletBookApp() {
                         authBusy = false
                     }
                 },
-                onRegister = { email, password, nickname ->
-                    scope.launch {
-                        authBusy = true
-                        authError = null
-                        runCatching { ApiClient.register(email, password, nickname) }
-                            .onSuccess {
-                                token = it.token
-                                saveToken(it.token)
-                                currentUser = it.user
-                                showAuthDialog = false
-                                toast("注册成功！您的随机用户名是 @${it.user.username}")
-                                refreshAll()
-                            }
-                            .onFailure { authError = it.message ?: "注册失败" }
-                        authBusy = false
-                    }
-                }
             )
         }
 

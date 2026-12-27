@@ -100,7 +100,8 @@ enum class NavTab(val label: String) {
     Favorites("收藏夹"),
     AllBooks("所有书籍"),
     Shelves("书架"),
-    Settings("设置")
+    Settings("设置"),
+    Users("用户管理")
 }
 
 fun formatFileSize(bytes: Long): String {
