@@ -29,7 +29,7 @@ import (
 	"golang.org/x/text/transform"
 )
 
-const AppVersion = "0.4.1"
+const AppVersion = "0.5.0"
 
 type Server struct {
 	Cfg   *config.Config

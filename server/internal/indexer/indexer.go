@@ -26,7 +26,7 @@ import (
 )
 
 // StandardWidth is the single resolution (pixels) used for pre-rendered PDF pages.
-const StandardWidth = 1400
+const StandardWidth = 2800
 
 const runeStride = 4096
 
@@ -106,7 +106,8 @@ func (x *Indexer) Start() {
 				continue
 			}
 			if rec, err := x.Store.GetIndex(b.ID); err == nil && rec.Status == "ready" {
-				if _, err := os.Stat(filepath.Join(x.Dir(b.ID), "rendered.done")); err != nil {
+				x.dropStaleRenders(b.ID)
+				if _, err := os.Stat(filepath.Join(x.Dir(b.ID), renderDoneName)); err != nil {
 					x.queueRender(b.ID)
 				}
 			}
@@ -635,6 +636,25 @@ func (x *Indexer) indexPDF(src, dir string, rec *db.IndexRecord) error {
 	return nil
 }
 
+// renderDoneName marks that every page was pre-rendered at StandardWidth.
+// Older versions wrote rendered.done for 1400px pages, so a new name makes
+// upgraded books re-render at 2800px automatically.
+const renderDoneName = "rendered-w2800.done"
+
+// dropStaleRenders removes page images rendered at other widths and the old marker.
+func (x *Indexer) dropStaleRenders(id int64) {
+	dir := filepath.Join(x.Dir(id), "pages")
+	entries, _ := os.ReadDir(dir)
+	suffix := fmt.Sprintf("-w%d.jpg", StandardWidth)
+	for _, e := range entries {
+		n := e.Name()
+		if strings.HasSuffix(n, ".jpg") && !strings.HasSuffix(n, suffix) {
+			_ = os.Remove(filepath.Join(dir, n))
+		}
+	}
+	_ = os.Remove(filepath.Join(x.Dir(id), "rendered.done"))
+}
+
 func (x *Indexer) PagePath(id int64, page int) string {
 	return filepath.Join(x.Dir(id), "pages", fmt.Sprintf("p%d-w%d.jpg", page, StandardWidth))
 }
@@ -662,7 +682,7 @@ func (x *Indexer) RenderPage(ctx context.Context, id int64, page, pages int) (st
 func renderTo(ctx context.Context, src string, page int, out string) error {
 	_ = os.MkdirAll(filepath.Dir(out), 0o755)
 	prefix := out + fmt.Sprintf(".tmp-%d", os.Getpid())
-	cmd := exec.CommandContext(ctx, "pdftoppm", "-f", strconv.Itoa(page), "-l", strconv.Itoa(page), "-singlefile", "-jpeg", "-jpegopt", "quality=82", "-scale-to-x", strconv.Itoa(StandardWidth), "-scale-to-y", "-1", src, prefix)
+	cmd := exec.CommandContext(ctx, "pdftoppm", "-f", strconv.Itoa(page), "-l", strconv.Itoa(page), "-singlefile", "-jpeg", "-jpegopt", "quality=80", "-scale-to-x", strconv.Itoa(StandardWidth), "-scale-to-y", "-1", src, prefix)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		os.Remove(prefix + ".jpg")
 		return fmt.Errorf("渲染 PDF 第 %d 页失败: %v %s", page, err, strings.TrimSpace(string(b)))
@@ -734,7 +754,7 @@ func (x *Indexer) renderWorker() {
 		delete(x.renderSeen, id)
 		x.mu.Unlock()
 		if ok {
-			_ = os.WriteFile(filepath.Join(x.Dir(id), "rendered.done"), []byte("ok"), 0o644)
+			_ = os.WriteFile(filepath.Join(x.Dir(id), renderDoneName), []byte("ok"), 0o644)
 		}
 	}
 }

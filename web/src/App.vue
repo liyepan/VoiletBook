@@ -13,7 +13,7 @@ const mobileOpen = ref(false);
 const books = ref([]);
 const shelves = ref([]);
 const users = ref([]);
-const info = ref({ version: "0.4.1", total_books: 0, total_shelves: 0, webdav_configured: false });
+const info = ref({ version: "0.5.0", total_books: 0, total_shelves: 0, webdav_configured: false });
 const loading = ref(false);
 const search = ref("");
 

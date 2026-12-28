@@ -16,11 +16,12 @@
     </header>
 
     <div class="vr-stage" ref="stage"
-         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp">
+         @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp"
+         @wheel="onWheel" @dblclick.prevent>
       <div v-if="loading" class="vr-msg">正在打开…</div>
       <div v-else-if="error" class="vr-msg">{{ error }}</div>
       <template v-else>
-        <div class="vr-book" :style="pageBoxStyle">
+        <div class="vr-book" :style="[pageBoxStyle, zoomStyle]">
           <div class="vr-page vr-under">
             <div class="vr-content" :style="contentStyle"><img v-if="underImage" :src="underImage" class="vr-img" draggable="false" alt="" /><div v-else class="vr-flow" :style="[flowStyle, underFlowStyle]" v-html="underHtml"></div></div>
           </div>
@@ -70,6 +71,13 @@
       <div class="vr-progress"><i :style="{ width: Math.round(percent * 100) + '%' }"></i></div>
       <span class="vr-pct">{{ Math.round(percent * 100) }}%</span>
       <button class="vr-btn" @click="turn(1)" :disabled="!canNext" aria-label="下一页">›</button>
+      <span class="vr-zoom" role="group" :aria-label="format === 'pdf' ? '缩放' : '字号'">
+        <button class="vr-btn vr-zbtn" @click="zoomOut" :aria-label="format === 'pdf' ? '缩小' : '减小字号'">−</button>
+        <button class="vr-zlabel" @click="format === 'pdf' ? fitPage() : resetFont()" :title="format === 'pdf' ? '恢复整页' : '恢复默认字号'">{{ zoomLabel }}</button>
+        <button class="vr-btn vr-zbtn" @click="zoomIn" :aria-label="format === 'pdf' ? '放大' : '增大字号'">+</button>
+        <button v-if="format === 'pdf'" class="vr-zfit" @click="fitWidth">适宽</button>
+        <button v-if="format === 'pdf'" class="vr-zfit" @click="fitPage">整页</button>
+      </span>
     </footer>
 
     <transition name="slide">
@@ -140,6 +148,7 @@ const COL_GAP = 40;
 const colW = computed(() => pageW.value - padX.value * 2);
 const colStride = computed(() => colW.value + COL_GAP);
 const flowStyle = computed(() => ({
+  fontSize: fontPx.value + "px",
   width: colW.value + "px",
   height: pageH.value - padY.value * 2 + "px",
   columnWidth: colW.value + "px",
@@ -273,7 +282,7 @@ function runeToIndex(str, runeOffset) {
 // ---------- PDF ----------
 function pdfWidth() {
   // Pages are pre-rendered on the server at one standard resolution.
-  return manifest.value?.render_width || 1400;
+  return manifest.value?.render_width || 2800;
 }
 async function pdfImage(page) {
   const key = page + "@" + pdfWidth();
@@ -285,7 +294,7 @@ async function pdfImage(page) {
   pdfImages.set(key, p);
   p.catch(() => pdfImages.delete(key));
   // bound memory: keep at most 12 images
-  if (pdfImages.size > 12) {
+  if (pdfImages.size > 5) {
     const first = pdfImages.keys().next().value;
     const old = pdfImages.get(first);
     pdfImages.delete(first);
@@ -302,6 +311,24 @@ function prefetchPdf(page) {
 
 // ---------- reflowable units ----------
 const unitCache = new Map();
+
+// EPUB inline styles may set a fixed font-size (px/pt/keywords). Convert those
+// to em so the reader's font-size control still scales the text. Relative units stay.
+function scaleEpubFontSizes(html) {
+  const kw = { "xx-small": 0.6, "x-small": 0.75, small: 0.89, medium: 1, large: 1.2, "x-large": 1.5, "xx-large": 2, "xxx-large": 3 };
+  return html.replace(/font-size\s*:\s*([^;"']+)/gi, (m, raw) => {
+    const v = raw.trim().toLowerCase();
+    let em = null;
+    let n;
+    if ((n = v.match(/^([\d.]+)px$/))) em = +n[1] / 16;
+    else if ((n = v.match(/^([\d.]+)pt$/))) em = +n[1] * 96 / 72 / 16;
+    else if ((n = v.match(/^([\d.]+)rem$/))) em = +n[1];
+    else if (kw[v] != null) em = kw[v];
+    if (em == null || !isFinite(em) || em <= 0) return m;
+    return "font-size:" + em.toFixed(3) + "em";
+  });
+}
+
 async function loadUnit(i) {
   if (unitCache.has(i)) return unitCache.get(i);
   let html = "";
@@ -311,7 +338,7 @@ async function loadUnit(i) {
     // images and other resources can be fetched.
     const tok = encodeURIComponent(getToken());
     const withTok = r.html.replace(/(src|href)="(\/api\/reader\/[^"]+)"/g, (m, a, u) => `${a}="${u}${u.includes("?") ? "&" : "?"}token=${tok}"`);
-    html = `<div class="epub-body">${withTok}</div>`;
+    html = `<div class="epub-body">${scaleEpubFontSizes(withTok)}</div>`;
     unitCache.set(i, { html, start: 0 });
   } else {
     const u = units.value[i];
@@ -340,6 +367,7 @@ function addOffsets(html, text, baseRune) {
 }
 
 const measureHost = document.createElement("div");
+for (const old of document.querySelectorAll(".vr-measure")) old.remove();
 function layoutUnit(html) {
   measureHost.className = "vr-flow vr-measure " + (format.value === "epub" ? "is-epub" : "");
   Object.assign(measureHost.style, {
@@ -348,8 +376,10 @@ function layoutUnit(html) {
     height: pageH.value - padY.value * 2 + "px",
     columnWidth: colW.value + "px",
     columnGap: COL_GAP + "px", columnFill: "auto",
+    fontSize: fontPx.value + "px",
   });
   measureHost.innerHTML = html;
+  if (readerDisposed) return { pages: 1, colW: colW.value, stride: colStride.value };
   if (!measureHost.parentNode) document.body.appendChild(measureHost);
   const stride = colStride.value;
   const pages = Math.max(1, Math.round((measureHost.scrollWidth + COL_GAP) / stride));
@@ -375,6 +405,25 @@ function offsetAtPage(page) {
   return best ? best.off : null;
 }
 
+function columnFromRect(rect, hostRect, stride, fallbackEl) {
+  const usable = (r) => r && (r.width > 0 || r.height > 0) && !(r.left === 0 && r.top === 0 && r.width === 0 && r.height === 0);
+  let r = usable(rect) ? rect : null;
+  if (!r && fallbackEl) {
+    const fr = fallbackEl.getBoundingClientRect();
+    if (usable(fr)) r = fr;
+    else if (fallbackEl.parentElement) {
+      const pr = fallbackEl.parentElement.getBoundingClientRect();
+      if (usable(pr)) r = pr;
+    }
+  }
+  if (!r) return null;
+  // A missing rect reports left 0 while the measure host sits far off-screen.
+  if (r.left === 0 && hostRect.left < -1000) return null;
+  const col = Math.floor((r.left - hostRect.left + 2) / stride);
+  if (!Number.isFinite(col) || col < 0) return null;
+  return col;
+}
+
 function pageForOffset(off) {
   const stride = colStride.value;
   const hostRect = measureHost.getBoundingClientRect();
@@ -389,7 +438,8 @@ function pageForOffset(off) {
     if (o >= prevOff) {
       prevOff = o;
       const r = n.getBoundingClientRect();
-      page = Math.max(0, Math.floor((r.left - hostRect.left + 2) / stride));
+      const col = columnFromRect(r, hostRect, stride, n);
+      if (col != null) page = col;
       // If the element spans multiple columns and the offset is inside, refine by text position.
       if (n.textContent && r.width > colW.value) {
         const rr = document.createRange();
@@ -425,17 +475,28 @@ function epubPageForChar(target) {
   const walker = document.createTreeWalker(measureHost, NodeFilter.SHOW_TEXT);
   let count = 0;
   let n;
+  let lastNode = null;
   while ((n = walker.nextNode())) {
     const len = n.data.length;
-    if (count + len >= target) {
+    // target exactly at a node boundary belongs to the next node
+    if (count + len > target) {
       const idx = Math.max(0, Math.min(len - 1, target - count));
       const r = document.createRange();
       r.setStart(n, idx);
       r.setEnd(n, Math.min(len, idx + 1));
-      const rect = r.getBoundingClientRect();
-      return Math.max(0, Math.floor((rect.left - hostRect.left + 2) / stride));
+      let col = columnFromRect(r.getBoundingClientRect(), hostRect, stride, n.parentElement);
+      if (col == null) {
+        const rects = [...r.getClientRects()];
+        col = columnFromRect(rects.find((x) => x.width > 0 || x.height > 0), hostRect, stride, n.parentElement);
+      }
+      return col == null ? 0 : col;
     }
     count += len;
+    lastNode = n;
+  }
+  if (lastNode) {
+    const col = columnFromRect(lastNode.parentElement && lastNode.parentElement.getBoundingClientRect(), hostRect, stride, lastNode.parentElement);
+    if (col != null) return col;
   }
   return 0;
 }
@@ -445,7 +506,8 @@ function epubAnchorPage(anchor) {
   if (!el) return 0;
   const stride = colStride.value;
   const hostRect = measureHost.getBoundingClientRect();
-  return Math.max(0, Math.floor((el.getBoundingClientRect().left - hostRect.left + 2) / stride));
+  const col = columnFromRect(el.getBoundingClientRect(), hostRect, stride, el);
+  return col == null ? 0 : col;
 }
 
 // ---------- rendering current page ----------
@@ -636,6 +698,116 @@ async function prepareUnder(dir) {
     sheetShift.value = prevShift;
   }
   return true;
+}
+
+
+// ---------- zoom (PDF) and font size (TXT/MD/EPUB) ----------
+const zoom = ref(1);
+const panX = ref(0);
+const panY = ref(0);
+const zoomed = computed(() => format.value === "pdf" && zoom.value > 1.001);
+const savedFont = parseInt(localStorage.getItem("voiletbook_reader_font") || "", 10);
+const fontPx = ref(savedFont >= 12 && savedFont <= 32 ? savedFont : 18);
+const zoomLabel = computed(() => format.value === "pdf" ? Math.round(zoom.value * 100) + "%" : fontPx.value + "px");
+const zoomStyle = computed(() => format.value === "pdf"
+  ? { transform: `translate(${panX.value}px, ${panY.value}px) scale(${zoom.value})`, transformOrigin: "center center" }
+  : {});
+
+function clampPan() {
+  const el = stage.value;
+  if (!el) return;
+  const maxX = Math.max(0, (pageW.value * zoom.value - el.clientWidth) / 2);
+  const maxY = Math.max(0, (pageH.value * zoom.value - el.clientHeight) / 2);
+  panX.value = Math.min(maxX, Math.max(-maxX, panX.value));
+  panY.value = Math.min(maxY, Math.max(-maxY, panY.value));
+}
+function setZoom(next, cx, cy) {
+  if (format.value !== "pdf") return;
+  next = Math.min(4, Math.max(1, next));
+  const el = stage.value;
+  if (el && cx != null && cy != null) {
+    // Keep the point under the cursor/fingers fixed while scaling.
+    const r = el.getBoundingClientRect();
+    const px = cx - (r.left + r.width / 2);
+    const py = cy - (r.top + r.height / 2);
+    const k = next / zoom.value;
+    panX.value = px - (px - panX.value) * k;
+    panY.value = py - (py - panY.value) * k;
+  }
+  zoom.value = next;
+  if (next <= 1.001) { zoom.value = 1; panX.value = 0; panY.value = 0; }
+  clampPan();
+}
+let fontAnchor = null; // original offset kept across consecutive font-size changes
+let fontChangeChain = Promise.resolve();
+function changeFont(delta) {
+  const run = fontChangeChain.then(() => applyFontChange(delta), () => applyFontChange(delta));
+  fontChangeChain = run.catch(() => {});
+  return run;
+}
+async function applyFontChange(delta) {
+  const next = Math.min(32, Math.max(12, fontPx.value + delta));
+  if (next === fontPx.value) return;
+  const here = format.value === "epub" ? pageOffsets[pageInUnit.value] || 0 : currentOffset();
+  if (!fontAnchor || fontAnchor.unit !== unitIndex.value || fontAnchor.page !== pageInUnit.value) {
+    fontAnchor = { unit: unitIndex.value, page: pageInUnit.value, off: here };
+  }
+  const off = fontAnchor.off;
+  fontPx.value = next;
+  try { localStorage.setItem("voiletbook_reader_font", String(next)); } catch {}
+  unitPages.value = units.value.map(() => null);
+  measuredUnits.value = units.value.map(() => false);
+  if (format.value === "epub") computeEpubBase(unitIndex.value);
+  await nextTick();
+  await showUnit(unitIndex.value, 0, { offset: off, silent: true });
+  fontAnchor = { unit: unitIndex.value, page: pageInUnit.value, off };
+  countAllUnits();
+}
+function zoomIn() {
+  if (format.value === "pdf") setZoom(Math.round((zoom.value + 0.25) * 100) / 100);
+  else changeFont(1);
+}
+function zoomOut() {
+  if (format.value === "pdf") setZoom(Math.round((zoom.value - 0.25) * 100) / 100);
+  else changeFont(-1);
+}
+function fitPage() { setZoom(1); }
+function fitWidth() {
+  const el = stage.value;
+  if (!el) return;
+  setZoom(Math.max(1, el.clientWidth / pageW.value));
+}
+function resetFont() {
+  if (fontPx.value !== 18) changeFont(18 - fontPx.value);
+}
+function onWheel(e) {
+  if (format.value !== "pdf") return;
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    const factor = Math.exp(-e.deltaY * 0.0025);
+    setZoom(zoom.value * factor, e.clientX, e.clientY);
+    return;
+  }
+  if (zoomed.value) {
+    e.preventDefault();
+    panX.value -= e.deltaX;
+    panY.value -= e.deltaY;
+    clampPan();
+  }
+}
+function preventGesture(e) { e.preventDefault(); }
+
+const pointers = new Map();
+let pinch = null;
+let panDrag = null;
+let lastTap = null;
+let pendingTap = null;
+function cancelPendingTap() {
+  if (pendingTap) { clearTimeout(pendingTap.timer); pendingTap = null; }
+}
+function toggleZoomAt(x, y) {
+  if (zoom.value > 1.001) setZoom(1);
+  else setZoom(2, x, y);
 }
 
 // ---------- page curl ----------
@@ -831,6 +1003,20 @@ function setProgress(t) {
 
 async function turn(dir) {
   if (animating.value || loading.value || error.value || drag || !canTurn(dir)) return;
+  if (zoomed.value) {
+    // While zoomed the curl geometry would be scaled, so turn without animation.
+    animating.value = true;
+    try {
+      if (dir > 0) await goNext();
+      else await goPrev();
+      await nextTick();
+      syncSheet();
+    } finally {
+      turning.value = false;
+      animating.value = false;
+    }
+    return;
+  }
   animating.value = true;
   try {
     const ok = await prepareUnder(dir);
@@ -894,7 +1080,25 @@ function pagePoint(e) {
 }
 
 function onPointerDown(e) {
-  if (animating.value || loading.value || error.value || drag) return;
+  if (loading.value || error.value) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (format.value === "pdf" && pointers.size === 2) {
+    // Second finger: start pinch, abandon any single-finger drag.
+    if (drag) { drag.cancelled = true; drag = null; }
+    if (turning.value && !animating.value) { turning.value = false; syncSheet(); }
+    panDrag = null;
+    cancelPendingTap();
+    const [a, b] = [...pointers.values()];
+    pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: zoom.value };
+    return;
+  }
+  if (pinch) return;
+  if (zoomed.value) {
+    panDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false };
+    return;
+  }
+  if (animating.value || drag) return;
   if (e.pointerType === "mouse" && e.button !== 0) return;
   const pt = pagePoint(e);
   drag = {
@@ -923,6 +1127,21 @@ function updateDragCurl(d, e) {
 }
 
 function onPointerMove(e) {
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && pointers.size >= 2) {
+    const [a, b] = [...pointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinch.dist > 0) setZoom(pinch.zoom * dist / pinch.dist, (a.x + b.x) / 2, (a.y + b.y) / 2);
+    return;
+  }
+  if (panDrag && e.pointerId === panDrag.id) {
+    const dx = e.clientX - panDrag.x, dy = e.clientY - panDrag.y;
+    if (Math.abs(e.clientX - panDrag.sx) > 6 || Math.abs(e.clientY - panDrag.sy) > 6) panDrag.moved = true;
+    panDrag.x = e.clientX; panDrag.y = e.clientY;
+    panX.value += dx; panY.value += dy;
+    clampPan();
+    return;
+  }
   if (!drag || animating.value || e.pointerId !== drag.id) return;
   const d = drag;
   const now = performance.now();
@@ -1002,6 +1221,17 @@ async function finishDrag(d, releasedDuringPrepare) {
 }
 
 async function onPointerUp(e) {
+  pointers.delete(e.pointerId);
+  if (pinch) {
+    if (pointers.size < 2) pinch = null;
+    return;
+  }
+  if (panDrag && e.pointerId === panDrag.id) {
+    const pd = panDrag;
+    panDrag = null;
+    if (!pd.moved && e.type !== "pointercancel" && format.value === "pdf") handleTapZoom(e);
+    return;
+  }
   if (!drag || e.pointerId !== drag.id) return;
   const d = drag;
   const cancelled = e.type === "pointercancel";
@@ -1025,15 +1255,43 @@ async function onPointerUp(e) {
   }
   if (!d.active) {
     if (d.moved) return;
-    const rect = stage.value.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    if (x < rect.width * 0.3) turn(-1);
-    else if (x > rect.width * 0.7) turn(1);
-    else sidebar.value = false;
+    if (format.value === "pdf" && e.pointerType !== "mouse") {
+      handleTapZoom(e, true);
+      return;
+    }
+    doTapTurn(e);
     return;
   }
   d.lastX = e.clientX;
   await finishDrag(d, false);
+}
+
+function doTapTurn(e) {
+  const rect = stage.value.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  if (x < rect.width * 0.3) turn(-1);
+  else if (x > rect.width * 0.7) turn(1);
+  else sidebar.value = false;
+}
+
+// Touch taps: a second tap within 300ms toggles zoom; otherwise the single tap
+// turns the page (after the double-tap window) so edge taps still work.
+function handleTapZoom(e, mayTurn) {
+  const now = performance.now();
+  if (lastTap && now - lastTap.t < 300 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+    cancelPendingTap();
+    lastTap = null;
+    toggleZoomAt(e.clientX, e.clientY);
+    return;
+  }
+  lastTap = { t: now, x: e.clientX, y: e.clientY };
+  if (!mayTurn) return;
+  cancelPendingTap();
+  const x = e.clientX, y = e.clientY;
+  pendingTap = { timer: setTimeout(() => {
+    pendingTap = null;
+    doTapTurn({ clientX: x, clientY: y });
+  }, 300) };
 }
 
 function onKey(e) {
@@ -1220,6 +1478,7 @@ async function jumpPage() {
 
 // Background: count pages of all units so total pages and jumps are accurate.
 let bgCancelled = false;
+let readerDisposed = false;
 async function countAllUnits() {
   for (let i = 0; i < units.value.length && !bgCancelled; i++) {
     if (unitPages.value[i]) continue;
@@ -1256,6 +1515,7 @@ async function onResize() {
   resizeTimer = setTimeout(async () => {
     const off = format.value === "pdf" ? null : (format.value === "epub" ? pageOffsets[pageInUnit.value] || 0 : currentOffset());
     measure();
+    clampPan();
     if (loading.value || error.value) return;
     if (format.value === "pdf") {
       await showUnit(unitIndex.value, 0);
@@ -1282,6 +1542,8 @@ onMounted(async () => {
   window.addEventListener("resize", onResize);
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pagehide", onPageHide);
+  stage.value?.addEventListener("gesturestart", preventGesture);
+  stage.value?.addEventListener("gesturechange", preventGesture);
   try {
     const m = await getJSON(`/api/reader/${props.book.id}`);
     manifest.value = m;
@@ -1332,11 +1594,15 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   bgCancelled = true;
+  readerDisposed = true;
   saveProgress(true);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("resize", onResize);
   document.removeEventListener("visibilitychange", onVisibility);
   window.removeEventListener("pagehide", onPageHide);
+  stage.value?.removeEventListener("gesturestart", preventGesture);
+  stage.value?.removeEventListener("gesturechange", preventGesture);
+  cancelPendingTap();
   measureHost.remove();
   for (const p of pdfImages.values()) p.then((u) => URL.revokeObjectURL(u)).catch(() => {});
 });
@@ -1352,7 +1618,7 @@ onBeforeUnmount(() => {
 .vr-btn { border: none; background: transparent; color: inherit; width: 38px; height: 38px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-size: 24px; cursor: pointer; }
 .vr-btn:hover { background: rgba(127,127,127,.14); }
 .vr-btn:disabled { opacity: .3; cursor: default; }
-.vr-stage { flex: 1; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.vr-stage { flex: 1; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none; -webkit-user-select: none; }
 .vr-msg { font-size: 15px; opacity: .75; }
 .vr-book { position: relative; overflow: hidden; background: var(--vr-page); box-shadow: 0 6px 28px rgba(40,30,20,.16); }
 .vr-page { position: absolute; inset: 0; background: var(--vr-page); overflow: hidden; }
@@ -1372,7 +1638,7 @@ onBeforeUnmount(() => {
 .vr-flow table { border-collapse: collapse; font-size: .9em; }
 .vr-flow td, .vr-flow th { border: 1px solid var(--vr-border); padding: 3px 6px; }
 .vr-flow a { color: var(--vr-accent); }
-.epub-body { font-size: 18px; }
+.epub-body { font-size: inherit; }
 .vr-fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .vr-fx-shadow { z-index: 2; }
 .vr-fx-flap { z-index: 5; }
@@ -1386,6 +1652,10 @@ onBeforeUnmount(() => {
 .vr-theme.th-sepia { background: #f4ecd8; color: #3b2f1e; }
 .vr-theme.th-night { background: #1b1b20; color: #d6d6dc; }
 .vr-theme.on { outline: 2px solid var(--vr-accent); outline-offset: 1px; font-weight: 700; }
+.vr-zoom { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; }
+.vr-zbtn { width: 32px; height: 32px; font-size: 20px; }
+.vr-zlabel { border: 1px solid var(--vr-border); background: transparent; color: inherit; min-width: 52px; height: 28px; border-radius: 8px; font-size: 12px; cursor: pointer; }
+.vr-zfit { border: 1px solid var(--vr-border); background: transparent; color: inherit; height: 28px; padding: 0 8px; border-radius: 8px; font-size: 12px; cursor: pointer; }
 .vr-foot { height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; gap: 12px; background: var(--vr-bar); border-top: 1px solid var(--vr-border); font-size: 13px; }
 .vr-progress { width: 160px; height: 4px; border-radius: 2px; background: rgba(127,127,127,.22); overflow: hidden; }
 .vr-progress i { display: block; height: 100%; background: var(--vr-accent); }
@@ -1406,7 +1676,12 @@ onBeforeUnmount(() => {
 .slide-enter-from, .slide-leave-to { transform: translateX(100%); }
 @media (max-width: 700px) {
   .vr-book { box-shadow: none; }
-  .vr-progress { width: 90px; }
+  .vr-progress { width: 36px; }
+  .vr-foot { gap: 4px; padding: 0 4px; white-space: nowrap; }
+  .vr-foot > * { flex-shrink: 0; white-space: nowrap; }
+  .vr-zfit { padding: 0 5px; white-space: nowrap; }
+  .vr-zbtn { width: 28px; }
+  .vr-foot .vr-btn { width: 32px; }
   .vr-flow { font-size: 17px; }
 }
 </style>
