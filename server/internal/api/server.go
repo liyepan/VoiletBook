@@ -29,7 +29,7 @@ import (
 	"golang.org/x/text/transform"
 )
 
-const AppVersion = "0.5.0"
+const AppVersion = "0.5.1"
 
 type Server struct {
 	Cfg   *config.Config
@@ -111,6 +111,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/admin/users", s.handleAdminListUsers)
 	s.mux.HandleFunc("POST /api/admin/users", s.handleAdminCreateUser)
 	s.mux.HandleFunc("PUT /api/admin/users/{id}/password", s.handleAdminResetPassword)
+	s.mux.HandleFunc("PUT /api/admin/users/{id}/username", s.handleAdminUpdateUsername)
 	s.mux.HandleFunc("DELETE /api/admin/users/{id}", s.handleAdminDeleteUser)
 
 	// WebDAV Settings (admin only)
@@ -243,9 +244,14 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Nickname string `json:"nickname"`
+		Username *string `json:"username"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if req.Username != nil && strings.TrimSpace(*req.Username) != u.Username {
+		writeErr(w, http.StatusForbidden, "不能修改自己的用户名，请联系管理员")
 		return
 	}
 	updated, err := s.Store.UpdateUserProfile(u.ID, req.Nickname)

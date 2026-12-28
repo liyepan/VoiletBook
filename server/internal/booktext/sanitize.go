@@ -35,7 +35,7 @@ func init() {
 var allowedAttrs = map[string]bool{}
 
 func init() {
-	for _, a := range strings.Fields("id class title lang dir align valign colspan rowspan span start type reversed width height alt abbr scope headers datetime open") {
+	for _, a := range strings.Fields("id class title lang dir align valign colspan rowspan span start type reversed width height alt abbr scope headers datetime open viewbox preserveaspectratio") {
 		allowedAttrs[a] = true
 	}
 }

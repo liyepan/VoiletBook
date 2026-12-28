@@ -13,7 +13,7 @@ const mobileOpen = ref(false);
 const books = ref([]);
 const shelves = ref([]);
 const users = ref([]);
-const info = ref({ version: "0.5.0", total_books: 0, total_shelves: 0, webdav_configured: false });
+const info = ref({ version: "0.5.1", total_books: 0, total_shelves: 0, webdav_configured: false });
 const loading = ref(false);
 const search = ref("");
 
@@ -298,13 +298,15 @@ const uploadPendingCount = computed(() => uploadQueue.value.filter((q) => q.stat
 
 /* ---------- users ---------- */
 const createUserOpen = ref(false);
-const newUser = reactive({ email: "", nickname: "", password: "", confirm: "" });
+const newUser = reactive({ email: "", username: "", nickname: "", password: "", confirm: "" });
+const editUser = ref(null);
+const editUsername = ref("");
 const resetUser = ref(null);
 const resetForm = reactive({ password: "", confirm: "" });
 const deleteUser = ref(null);
 async function doCreateUser() {
   try {
-    const u = await api("POST", "/api/admin/users", { email: newUser.email.trim(), password: newUser.password, nickname: newUser.nickname.trim() });
+    const u = await api("POST", "/api/admin/users", { email: newUser.email.trim(), username: newUser.username.trim(), password: newUser.password, nickname: newUser.nickname.trim() });
     createUserOpen.value = false;
     toast("已创建用户 @" + u.username);
     await refresh();
@@ -314,6 +316,15 @@ async function doReset() {
   const u = resetUser.value;
   try { await api("PUT", "/api/admin/users/" + u.id + "/password", { password: resetForm.password }); resetUser.value = null; toast("已重置 @" + u.username + " 的密码"); }
   catch (e) { toast(e.message); }
+}
+async function doEditUsername() {
+  const u = editUser.value;
+  try {
+    const updated = await api("PUT", "/api/admin/users/" + u.id + "/username", { username: editUsername.value.trim() });
+    editUser.value = null;
+    toast("已将用户名改为 @" + updated.username);
+    await refresh();
+  } catch (e) { toast(e.message); }
 }
 async function doDeleteUser() {
   const u = deleteUser.value; deleteUser.value = null;
@@ -627,7 +638,7 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
             </div>
           </div>
           <div class="head-actions">
-            <button class="btn" @click="createUserOpen = true; Object.assign(newUser, { email: '', nickname: '', password: '', confirm: '' })">+ 新建用户</button>
+            <button class="btn" @click="createUserOpen = true; Object.assign(newUser, { email: '', username: '', nickname: '', password: '', confirm: '' })">+ 新建用户</button>
           </div>
         </div>
         <div class="user-list">
@@ -640,8 +651,9 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
               <div class="user-name"><span class="name" style="font-size:15px">{{ u.nickname || u.username }}</span><span class="badge" :style="u.role === 'admin' ? '' : 'background:var(--surface-2);color:var(--ink-2)'">{{ u.role === "admin" ? "管理员" : "普通用户" }}</span></div>
               <div class="user-sub">@{{ u.username }} · {{ u.email }}</div>
             </div>
-            <span v-if="u.role === 'admin'" class="user-sub">由环境变量管理</span>
+            <span v-if="u.role === 'admin'" class="user-sub">用户名由环境变量 ADMIN_USERNAME 管理，不能在此修改</span>
             <template v-else>
+              <button class="btn outline" @click="editUser = u; editUsername = u.username">修改用户名</button>
               <button class="btn outline" @click="resetUser = u; resetForm.password = ''; resetForm.confirm = ''">重置密码</button>
               <button class="icon-btn" title="删除用户" style="color:var(--danger)" @click="deleteUser = u"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>
             </template>
@@ -835,7 +847,8 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
       <div class="dialog">
         <h3>新建用户</h3>
         <div class="body">
-          <p class="hint" style="margin:0">系统会自动为新用户分配随机用户名（vb_xxxxxxxx），用户可使用用户名或邮箱登录。</p>
+          <p class="hint" style="margin:0">用户名留空则随机生成（vb_xxxxxxxx）。用户可使用用户名或邮箱登录。公开注册已关闭，只能由管理员新建。</p>
+          <div class="field"><label>用户名（可选）</label><input class="input" v-model="newUser.username" placeholder="留空则随机生成" /></div>
           <div class="field"><label>邮箱</label><input class="input" v-model="newUser.email" /></div>
           <div class="field"><label>昵称（可选）</label><input class="input" v-model="newUser.nickname" /></div>
           <div class="field"><label>密码（至少 6 位）</label><input class="input" type="password" v-model="newUser.password" /></div>
@@ -845,6 +858,17 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
         <div class="actions"><button class="btn ghost" @click="createUserOpen = false">取消</button><button class="btn" :disabled="!newUser.email.trim() || newUser.password.length < 6 || newUser.confirm !== newUser.password" @click="doCreateUser">创建</button></div>
       </div>
     </div>
+    <div v-if="editUser" class="overlay" @click.self="editUser = null">
+      <div class="dialog">
+        <h3>修改用户名</h3>
+        <div class="body">
+          <p class="hint" style="margin:0">修改「{{ editUser.nickname || editUser.username }}」的登录用户名。阅读进度和收藏会保留。</p>
+          <div class="field"><label>用户名</label><input class="input" v-model="editUsername" /></div>
+        </div>
+        <div class="actions"><button class="btn ghost" @click="editUser = null">取消</button><button class="btn" :disabled="!editUsername.trim()" @click="doEditUsername">保存</button></div>
+      </div>
+    </div>
+
     <div v-if="resetUser" class="overlay" @click.self="resetUser = null">
       <div class="dialog">
         <h3>重置密码</h3>

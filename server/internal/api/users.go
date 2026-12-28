@@ -38,12 +38,13 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 		Nickname string `json:"nickname"`
+		Username string `json:"username"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	u, err := s.Store.CreateUser(req.Email, req.Password, req.Nickname)
+	u, err := s.Store.CreateUser(req.Email, req.Password, req.Nickname, req.Username)
 	if err != nil {
 		if errors.Is(err, db.ErrConflict) {
 			writeErr(w, http.StatusConflict, "该邮箱已被使用")
@@ -113,4 +114,24 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleAdminUpdateUsername(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.adminTargetUser(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	updated, err := s.Store.UpdateUsername(u.ID, req.Username)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }

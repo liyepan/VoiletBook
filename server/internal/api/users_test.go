@@ -37,7 +37,7 @@ func TestUserManagementV011(t *testing.T) {
 	resp.Body.Close()
 
 	// Existing user created before v0.1.1 (directly in DB) still works
-	legacy, err := store.CreateUser("legacy@example.com", "legacypass", "老用户")
+	legacy, err := store.CreateUser("legacy@example.com", "legacypass", "老用户", "")
 	if err != nil {
 		t.Fatal(err)
 	}

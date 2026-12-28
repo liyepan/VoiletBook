@@ -148,6 +148,7 @@ const COL_GAP = 40;
 const colW = computed(() => pageW.value - padX.value * 2);
 const colStride = computed(() => colW.value + COL_GAP);
 const flowStyle = computed(() => ({
+  "--vr-fit-h": Math.max(80, pageH.value - padY.value * 2 - 8) + "px",
   fontSize: fontPx.value + "px",
   width: colW.value + "px",
   height: pageH.value - padY.value * 2 + "px",
@@ -329,6 +330,27 @@ function scaleEpubFontSizes(html) {
   });
 }
 
+
+// Older indexes dropped SVG viewBox, so a cover wrapped in <svg width="100%" height="100%">
+// falls back to the SVG default height of 150px and only a strip is visible.
+// Rebuild viewBox from the wrapped image size when it is missing.
+function restoreSvgViewBox(html) {
+  if (!/<svg\b/i.test(html)) return html;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  let changed = false;
+  for (const svg of doc.querySelectorAll("svg")) {
+    if (svg.getAttribute("viewBox")) continue;
+    const img = svg.querySelector("image");
+    const w = parseFloat((img && img.getAttribute("width")) || "");
+    const h = parseFloat((img && img.getAttribute("height")) || "");
+    if (w > 0 && h > 0) {
+      svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+      changed = true;
+    }
+  }
+  return changed ? doc.body.innerHTML : html;
+}
+
 async function loadUnit(i) {
   if (unitCache.has(i)) return unitCache.get(i);
   let html = "";
@@ -338,7 +360,7 @@ async function loadUnit(i) {
     // images and other resources can be fetched.
     const tok = encodeURIComponent(getToken());
     const withTok = r.html.replace(/(src|href)="(\/api\/reader\/[^"]+)"/g, (m, a, u) => `${a}="${u}${u.includes("?") ? "&" : "?"}token=${tok}"`);
-    html = `<div class="epub-body">${scaleEpubFontSizes(withTok)}</div>`;
+    html = `<div class="epub-body">${restoreSvgViewBox(scaleEpubFontSizes(withTok))}</div>`;
     unitCache.set(i, { html, start: 0 });
   } else {
     const u = units.value[i];
@@ -368,6 +390,24 @@ function addOffsets(html, text, baseRune) {
 
 const measureHost = document.createElement("div");
 for (const old of document.querySelectorAll(".vr-measure")) old.remove();
+
+async function waitForImages(html) {
+  const urls = [];
+  const re = /<(?:img|image)\b[^>]*?(?:src|href)="([^"]+)"/gi;
+  let m;
+  while ((m = re.exec(html))) urls.push(m[1].replace(/&amp;/g, "&"));
+  if (!urls.length) return;
+  const load = (src) => new Promise((resolve) => {
+    const img = new Image();
+    img.onload = img.onerror = () => resolve();
+    img.src = src;
+  });
+  await Promise.race([
+    Promise.all(urls.map(load)),
+    new Promise((resolve) => setTimeout(resolve, 4000)),
+  ]);
+}
+
 function layoutUnit(html) {
   measureHost.className = "vr-flow vr-measure " + (format.value === "epub" ? "is-epub" : "");
   Object.assign(measureHost.style, {
@@ -378,6 +418,7 @@ function layoutUnit(html) {
     columnGap: COL_GAP + "px", columnFill: "auto",
     fontSize: fontPx.value + "px",
   });
+  measureHost.style.setProperty("--vr-fit-h", Math.max(80, pageH.value - padY.value * 2 - 8) + "px");
   measureHost.innerHTML = html;
   if (readerDisposed) return { pages: 1, colW: colW.value, stride: colStride.value };
   if (!measureHost.parentNode) document.body.appendChild(measureHost);
@@ -525,6 +566,7 @@ async function showUnit(i, page, opts = {}) {
     return;
   }
   const u = await loadUnit(i);
+  await waitForImages(u.html);
   const { pages } = layoutUnit(u.html);
   unitPages.value[i] = pages;
   unitPages.value = [...unitPages.value];
@@ -683,6 +725,7 @@ async function prepareUnder(dir) {
       prevShift = (pageInUnit.value - 1) * stride;
     } else if (unitIndex.value > 0) {
       const u = await loadUnit(unitIndex.value - 1);
+      await waitForImages(u.html);
       const { pages } = layoutUnit(u.html);
       unitPages.value[unitIndex.value - 1] = pages;
       measuredUnits.value[unitIndex.value - 1] = true;
@@ -1432,6 +1475,7 @@ async function ensureUnitCounted(i) {
   if (unitPages.value[i] != null) return unitPages.value[i];
   try {
     const u = await loadUnit(i);
+    await waitForImages(u.html);
     const { pages } = layoutUnit(u.html);
     unitPages.value[i] = pages;
     measuredUnits.value[i] = true;
@@ -1484,6 +1528,7 @@ async function countAllUnits() {
     if (unitPages.value[i]) continue;
     try {
       const u = await loadUnit(i);
+      await waitForImages(u.html);
       const { pages } = layoutUnit(u.html);
       unitPages.value[i] = pages;
       measuredUnits.value[i] = true;
@@ -1634,7 +1679,11 @@ onBeforeUnmount(() => {
 .vr-flow pre { white-space: pre-wrap; background: rgba(127,127,127,.1); padding: 8px 10px; border-radius: 8px; font-size: .85em; }
 .vr-flow code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; }
 .vr-flow blockquote { margin: .5em 0; padding-left: 12px; border-left: 3px solid var(--vr-border); opacity: .9; }
-.vr-flow img, .vr-flow svg, .vr-flow image { max-width: 100%; max-height: 80vh; height: auto; }
+/* Fit images and SVG covers inside one page, keeping aspect ratio. width/height auto
+   overrides EPUB width="100%" height="100%" so max-height scales instead of cropping. */
+.vr-flow img, .vr-flow svg { max-width: 100%; max-height: var(--vr-fit-h, 70vh); width: auto; height: auto; object-fit: contain; }
+.vr-flow svg { display: block; margin-left: auto; margin-right: auto; }
+.vr-flow svg image { max-width: none; max-height: none; }
 .vr-flow table { border-collapse: collapse; font-size: .9em; }
 .vr-flow td, .vr-flow th { border: 1px solid var(--vr-border); padding: 3px 6px; }
 .vr-flow a { color: var(--vr-accent); }

@@ -43,3 +43,21 @@ func TestSanitizeSVG(t *testing.T) {
 		t.Errorf("svg lost rect: %s", out)
 	}
 }
+
+func TestSanitizeKeepsSVGViewBoxCaseInsensitive(t *testing.T) {
+	inputs := []string{
+		`<html><body><svg height="100%" width="100%" viewBox="0 0 800 1200" preserveAspectRatio="xMidYMid meet"><image width="800" height="1200" href="cover.png"/></svg></body></html>`,
+		`<html><body><svg height="100%" width="100%" VIEWBOX="0 0 800 1200" PRESERVEASPECTRATIO="xMidYMid meet"><image width="800" height="1200" href="cover.png"/></svg></body></html>`,
+		`<html><body><svg height="100%" width="100%" viewbox="0 0 800 1200" preserveaspectratio="xMidYMid meet"><image width="800" height="1200" href="cover.png"/></svg></body></html>`,
+	}
+	for _, in := range inputs {
+		out := SanitizeChapter([]byte(in), "OEBPS/cover.xhtml", func(p string) string { return "/res/" + p })
+		low := strings.ToLower(out)
+		if !strings.Contains(low, `viewbox="0 0 800 1200"`) {
+			t.Errorf("viewBox lost: %s", out)
+		}
+		if !strings.Contains(low, `preserveaspectratio="xmidymid meet"`) {
+			t.Errorf("preserveAspectRatio lost: %s", out)
+		}
+	}
+}

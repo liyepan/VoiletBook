@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 	"time"
 
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/auth"
@@ -227,7 +229,7 @@ func (s *Store) EnsureAdmin(username, password, email string) error {
 	return err
 }
 
-func (s *Store) CreateUser(email, password, nickname string) (*User, error) {
+func (s *Store) CreateUser(email, password, nickname, username string) (*User, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 	if email == "" || !strings.Contains(email, "@") {
 		return nil, fmt.Errorf("邮箱格式不正确")
@@ -240,21 +242,42 @@ func (s *Store) CreateUser(email, password, nickname string) (*User, error) {
 		return nil, err
 	}
 
-	var username string
-	for i := 0; i < 10; i++ {
-		cand, err := auth.GenerateRandomUsername()
+	username = strings.TrimSpace(username)
+	if username == "" {
+		for i := 0; i < 10; i++ {
+			cand, err := auth.GenerateRandomUsername()
+			if err != nil {
+				return nil, err
+			}
+			taken, err := s.loginIdentifierTaken(cand, 0)
+			if err != nil {
+				return nil, err
+			}
+			if !taken {
+				username = cand
+				break
+			}
+		}
+		if username == "" {
+			return nil, fmt.Errorf("无法生成随机用户名")
+		}
+	} else {
+		if err := ValidateUsername(username); err != nil {
+			return nil, err
+		}
+		taken, err := s.loginIdentifierTaken(username, 0)
 		if err != nil {
 			return nil, err
 		}
-		var exists int
-		_ = s.DB.QueryRow("SELECT COUNT(*) FROM users WHERE username = ?", cand).Scan(&exists)
-		if exists == 0 {
-			username = cand
-			break
+		if taken {
+			return nil, fmt.Errorf("该用户名已被使用，或与其他用户的邮箱重复")
 		}
 	}
-	if username == "" {
-		return nil, fmt.Errorf("无法生成随机用户名")
+	// The new account's email is also a login identifier.
+	var emailAsName int
+	_ = s.DB.QueryRow("SELECT COUNT(*) FROM users WHERE username = ?", email).Scan(&emailAsName)
+	if emailAsName > 0 {
+		return nil, fmt.Errorf("该邮箱与已有用户名重复")
 	}
 	nickname = strings.TrimSpace(nickname)
 	if nickname == "" {
@@ -1010,4 +1033,51 @@ func (s *Store) IndexCounts() map[string]int {
 		}
 	}
 	return out
+}
+
+// ValidateUsername checks a trimmed username.
+func ValidateUsername(username string) error {
+	n := utf8.RuneCountInString(username)
+	if n < 2 || n > 32 {
+		return fmt.Errorf("用户名长度需为 2 到 32 个字符")
+	}
+	for _, r := range username {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return fmt.Errorf("用户名只能包含文字、数字、下划线、短横线和点")
+	}
+	return nil
+}
+
+func (s *Store) loginIdentifierTaken(identifier string, exceptID int64) (bool, error) {
+	var n int
+	err := s.DB.QueryRow("SELECT COUNT(*) FROM users WHERE (username = ? OR email = ?) AND id != ?", identifier, identifier, exceptID).Scan(&n)
+	return n > 0, err
+}
+
+// UpdateUsername changes a user's login username. Data is keyed by user id, so progress is kept.
+func (s *Store) UpdateUsername(userID int64, username string) (*User, error) {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil, fmt.Errorf("用户名不能为空")
+	}
+	if err := ValidateUsername(username); err != nil {
+		return nil, err
+	}
+	taken, err := s.loginIdentifierTaken(username, userID)
+	if err != nil {
+		return nil, err
+	}
+	if taken {
+		return nil, fmt.Errorf("该用户名已被使用，或与其他用户的邮箱重复")
+	}
+	_, err = s.DB.Exec("UPDATE users SET username = ?, updated_at = ? WHERE id = ?", username, nowISO(), userID)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, fmt.Errorf("该用户名已被使用")
+		}
+		return nil, err
+	}
+	return s.GetUserByID(userID)
 }
