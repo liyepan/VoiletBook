@@ -165,7 +165,6 @@ button { cursor: pointer; }
   transition: box-shadow .15s, transform .12s, background .15s;
 }
 .row:hover { box-shadow: var(--shadow); }
-.row.pressing { transform: scale(.992); background: #fdfbf8; }
 .row-main { flex: 1; min-width: 0; }
 .row-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta { display: flex; align-items: center; gap: 8px; margin-top: 5px; flex-wrap: wrap; color: var(--ink-2); font-size: 12px; }
@@ -350,4 +349,20 @@ button { cursor: pointer; }
 .cover-caption { margin-top: 27px; }
 @media (max-width: 860px) {
   .shelf-books::before { top: 148px; }
+}
+
+.book-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.star-btn { flex-shrink: 0; }
+.book-delete-btn {
+  border: none; background: transparent; width: 42px; height: 42px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  color: var(--ink-3); transition: background .15s, color .15s;
+}
+.book-delete-btn:hover, .book-delete-btn:focus-visible { color: var(--danger); background: #fbeeee; }
+.book-row .meta { overflow-wrap: anywhere; }
+.book-row .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) {
+  .book-row { gap: 10px; padding: 10px 8px; }
+  .book-actions { gap: 0; }
+  .book-row .star-btn, .book-row .book-delete-btn { width: 36px; height: 40px; }
 }

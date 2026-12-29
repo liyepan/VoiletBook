@@ -3,6 +3,7 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from "vue"
 import { defineAsyncComponent } from "vue";
 import { api, upload, getToken, setToken, fileUrl, formatSize } from "./api.js";
 import BookCover from "./components/BookCover.vue";
+import BookRow from "./components/BookRow.vue";
 const Reader = defineAsyncComponent(() => import("./reader/Reader.vue"));
 
 const token = ref(getToken());
@@ -14,7 +15,7 @@ const mobileOpen = ref(false);
 const books = ref([]);
 const shelves = ref([]);
 const users = ref([]);
-const info = ref({ version: "0.6.0", total_books: 0, total_shelves: 0, webdav_configured: false });
+const info = ref({ version: "0.6.1", total_books: 0, total_shelves: 0, webdav_configured: false });
 const loading = ref(false);
 const search = ref("");
 
@@ -176,23 +177,17 @@ async function toggleFav(b) {
   } catch (e) { toast(e.message); }
 }
 
-/* long press */
 const deleteBook = ref(null);
-const pressing = ref(null);
-let pressTimer = null;
-let longFired = false;
-function pressStart(b) {
-  longFired = false;
-  if (!isAdmin.value) return;
-  pressing.value = b.id;
-  pressTimer = setTimeout(() => { longFired = true; pressing.value = null; deleteBook.value = b; }, 600);
-}
-function pressEnd() { clearTimeout(pressTimer); pressing.value = null; }
-function rowClick(b) { if (longFired) { longFired = false; return; } openBook(b); }
-function onContext(e, b) { if (isAdmin.value) { e.preventDefault(); deleteBook.value = b; } }
+function requestDeleteBook(b) { if (isAdmin.value) deleteBook.value = b; }
 async function confirmDeleteBook() {
   const b = deleteBook.value; deleteBook.value = null;
-  try { await api("DELETE", "/api/books/" + b.id); toast("已删除「" + b.title + "」"); await refresh(); }
+  try {
+      await api("DELETE", "/api/books/" + b.id);
+      books.value = books.value.filter((item) => item.id !== b.id);
+      toast("已删除「" + b.title + "」");
+      await refresh();
+      if (activeShelf.value) activeShelf.value = shelves.value.find((item) => item.id === activeShelf.value.id) || null;
+    }
   catch (e) { toast(e.message); }
 }
 
@@ -542,7 +537,7 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
             <button class="icon-btn mobile-menu" @click="mobileOpen = true" aria-label="菜单"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg></button>
             <div>
               <h1>所有书籍</h1>
-              <p>按书名排序 · 共 {{ sortedBooks.length }} 本{{ isAdmin ? " · 长按书籍可删除" : "" }}</p>
+              <p>按书名排序 · 共 {{ sortedBooks.length }} 本</p>
             </div>
           </div>
           <div class="head-actions">
@@ -555,24 +550,7 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
           <p>{{ isAdmin ? "点击左下角「上传书籍」添加 PDF、EPUB 或 TXT 电子书。" : "等待管理员上传电子书后即可在线阅读。" }}</p>
         </div>
         <div v-else class="book-list">
-          <div v-for="b in sortedBooks" :key="b.id" class="row" :class="{ pressing: pressing === b.id }"
-               @click="rowClick(b)" @contextmenu="onContext($event, b)"
-               @pointerdown="pressStart(b)" @pointerup="pressEnd" @pointerleave="pressEnd" @pointercancel="pressEnd">
-            <BookCover :book="b" mini />
-            <div class="row-main">
-              <div class="row-title">{{ b.title }}</div>
-              <div class="meta">
-                <span class="chip primary">{{ (b.format || "").toUpperCase() }}</span>
-                <span v-if="b.shelf_name" class="chip">{{ b.shelf_name }}</span>
-                <span v-if="b.author">{{ b.author }}</span>
-                <span style="color:var(--ink-3)">{{ formatSize(b.file_size) }}</span>
-              </div>
-            </div>
-            <button class="star-btn" :class="{ on: b.is_favorite }" @click.stop="toggleFav(b)" @pointerdown.stop :title="b.is_favorite ? '取消收藏' : '加入收藏'">
-              <svg v-if="b.is_favorite" viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>
-              <svg v-else viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z"/></svg>
-            </button>
-          </div>
+          <BookRow v-for="b in sortedBooks" :key="b.id" :book="b" :can-delete="isAdmin" @open="openBook(b)" @favorite="toggleFav(b)" @delete="requestDeleteBook(b)" />
         </div>
       </section>
 
@@ -595,15 +573,9 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
         </div>
         <template v-if="activeShelf">
           <div v-if="!shelfBooks.length" class="empty"><h2>「{{ activeShelf.name }}」书架暂无书籍</h2><p>管理员上传书籍时可以选择放入此书架。</p></div>
-          <template v-else>
-            <div v-for="(row, ri) in chunk(shelfBooks)" :key="ri" class="shelf-block">
-              <div class="shelf-books">
-                <BookCover v-for="b in row" :key="b.id" :book="b" @open="openBook(b)" />
-              </div>
-              <div class="shelf-plank"></div>
-              <div class="shelf-under"></div>
-            </div>
-          </template>
+          <div v-else class="book-list">
+            <BookRow v-for="b in shelfBooks" :key="b.id" :book="b" :can-delete="isAdmin" @open="openBook(b)" @favorite="toggleFav(b)" @delete="requestDeleteBook(b)" />
+          </div>
         </template>
         <div v-else-if="!shelves.length" class="empty"><h2>还没有书架分类</h2><p>管理员可以点击右上角「新建书架」来创建分类。</p></div>
         <div v-else class="shelf-list">
