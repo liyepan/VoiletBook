@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
-	"time"
 
 	"git.linuxacme.com/liyepan/VoiletBook/server/internal/auth"
 	_ "modernc.org/sqlite"
@@ -40,19 +40,21 @@ type Bookshelf struct {
 }
 
 type Book struct {
-	ID         int64   `json:"id"`
-	Title      string  `json:"title"`
-	Author     string  `json:"author"`
-	Format     string  `json:"format"`
-	FileSize   int64   `json:"file_size"`
-	WebDAVPath string  `json:"-"`
-	ShelfID    *int64  `json:"shelf_id"`
-	ShelfName  string  `json:"shelf_name"`
-	UploadedBy int64   `json:"uploaded_by"`
-	IsFavorite bool    `json:"is_favorite"`
-	Progress   float64 `json:"progress"`
-	Location   string  `json:"location"`
-	CreatedAt  string  `json:"created_at"`
+	ID           int64   `json:"id"`
+	Title        string  `json:"title"`
+	Author       string  `json:"author"`
+	Format       string  `json:"format"`
+	FileSize     int64   `json:"file_size"`
+	WebDAVPath   string  `json:"-"`
+	ShelfID      *int64  `json:"shelf_id"`
+	ShelfName    string  `json:"shelf_name"`
+	UploadedBy   int64   `json:"uploaded_by"`
+	IsFavorite   bool    `json:"is_favorite"`
+	Progress     float64 `json:"progress"`
+	Location     string  `json:"location"`
+	CreatedAt    string  `json:"created_at"`
+	CoverURL     string  `json:"cover_url,omitempty"`
+	CoverPending bool    `json:"cover_pending,omitempty"`
 }
 
 type WebDAVConfig struct {

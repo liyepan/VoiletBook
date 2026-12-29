@@ -283,6 +283,13 @@ func (x *Indexer) IndexBook(id int64, force bool) error {
 		_ = x.Store.MarkIndexFailed(id, err.Error(), hadReady)
 		return err
 	}
+	// A missing or unreadable cover must not prevent reading the book.
+	if ref.Format == "pdf" || ref.Format == "epub" {
+		if cerr := generateCover(ref.Format, src, staging, rec); cerr != nil {
+			_ = os.Remove(filepath.Join(staging, coverFileName))
+			log.Printf("[WARN] cover for book %d: %v", id, cerr)
+		}
+	}
 	// Swap the new index into place.
 	old := x.Dir(id) + ".old"
 	os.RemoveAll(old)

@@ -29,7 +29,7 @@ import (
 	"golang.org/x/text/transform"
 )
 
-const AppVersion = "0.5.1"
+const AppVersion = "0.6.0"
 
 type Server struct {
 	Cfg   *config.Config
@@ -93,6 +93,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/books", s.handleListBooks)
 	s.mux.HandleFunc("POST /api/books/upload", s.handleUploadBook)
 	s.mux.HandleFunc("GET /api/books/{id}", s.handleGetBook)
+	s.mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
 	s.mux.HandleFunc("DELETE /api/books/{id}", s.handleDeleteBook)
 	s.mux.HandleFunc("POST /api/books/{id}/favorite", s.handleToggleFavorite)
 	s.mux.HandleFunc("GET /api/books/{id}/content", s.handleBookContent)
@@ -243,7 +244,7 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Nickname string `json:"nickname"`
+		Nickname string  `json:"nickname"`
 		Username *string `json:"username"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -453,6 +454,10 @@ func (s *Server) handleListBooks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	for i := range books {
+		s.attachCover(&books[i])
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, books)
 }
 
@@ -475,6 +480,7 @@ func (s *Server) handleGetBook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.attachCover(b)
 	writeJSON(w, http.StatusOK, b)
 }
 

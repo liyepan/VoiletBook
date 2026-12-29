@@ -2,6 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { defineAsyncComponent } from "vue";
 import { api, upload, getToken, setToken, fileUrl, formatSize } from "./api.js";
+import BookCover from "./components/BookCover.vue";
 const Reader = defineAsyncComponent(() => import("./reader/Reader.vue"));
 
 const token = ref(getToken());
@@ -13,7 +14,7 @@ const mobileOpen = ref(false);
 const books = ref([]);
 const shelves = ref([]);
 const users = ref([]);
-const info = ref({ version: "0.5.1", total_books: 0, total_shelves: 0, webdav_configured: false });
+const info = ref({ version: "0.6.0", total_books: 0, total_shelves: 0, webdav_configured: false });
 const loading = ref(false);
 const search = ref("");
 
@@ -37,6 +38,7 @@ const nav = computed(() => {
 
 function go(id) {
   tab.value = id;
+  if (["favorites", "all", "shelves"].includes(id)) refreshCoverBooks();
   search.value = "";
   mobileOpen.value = false;
   if (id === "shelves") activeShelf.value = null;
@@ -83,6 +85,32 @@ onBeforeUnmount(() => {
 });
 
 watch(isAdmin, (v) => { if (!v && tab.value === "users") tab.value = "favorites"; });
+
+/* Indexing runs in the background after upload and rebuild. */
+let coverPollTimer = null;
+async function refreshCoverBooks() {
+  try {
+    const list = await api("GET", "/api/books");
+    books.value = list || [];
+  } catch {}
+}
+function startCoverPolling() {
+  if (coverPollTimer) return;
+  if (!books.value.some((b) => b.cover_pending) && !rebuild.value.running) return;
+  let busy = false;
+  coverPollTimer = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try { await refreshCoverBooks(); }
+    finally { busy = false; }
+    if (!books.value.some((b) => b.cover_pending) && !rebuild.value.running) {
+      clearInterval(coverPollTimer);
+      coverPollTimer = null;
+    }
+  }, 1200);
+}
+watch(books, startCoverPolling);
+onBeforeUnmount(() => { clearInterval(coverPollTimer); coverPollTimer = null; });
 
 /* ---------- auth ---------- */
 const authOpen = ref(false);
@@ -137,19 +165,6 @@ function chunk(list) {
   const out = [];
   for (let i = 0; i < list.length; i += perRow.value) out.push(list.slice(i, i + perRow.value));
   return out;
-}
-
-const palettes = [
-  ["#4A3B8C", "#2B2058"], ["#265A4A", "#16382E"], ["#7D2E3B", "#4B1821"], ["#26426B", "#162844"],
-  ["#9E5236", "#66311E"], ["#285F6B", "#173A42"], ["#8C6828", "#573E14"], ["#59385C", "#361F38"],
-];
-function coverStyle(b) {
-  let h = 0;
-  const s = b.title || "";
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  h = Math.abs(h * 31 + (b.id | 0));
-  const p = palettes[h % palettes.length];
-  return { background: "linear-gradient(180deg, " + p[0] + ", " + p[1] + ")" };
 }
 
 async function toggleFav(b) {
@@ -375,6 +390,9 @@ async function testWebdav() {
 }
 
 const rebuild = ref({ running: false, total: 0, done: 0, failed: 0, failures: [] });
+watch(() => rebuild.value.running, (now, before) => {
+  if (now || before) refreshCoverBooks();
+});
 const indexCounts = ref(null);
 let rebuildTimer = null;
 const rebuildPercent = computed(() => rebuild.value.total ? Math.round(rebuild.value.done / rebuild.value.total * 100) : (rebuild.value.running ? 0 : 100));
@@ -509,19 +527,7 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
         <template v-else>
           <div v-for="(row, ri) in chunk(favorites)" :key="ri" class="shelf-block">
             <div class="shelf-books">
-              <div v-for="b in row" :key="b.id" class="cover" :style="coverStyle(b)" @click="openBook(b)">
-                <div class="spine"></div>
-                <div class="frame">
-                  <span class="fmt-pill">{{ (b.format || "").toUpperCase() }}</span>
-                  <div class="title-wrap">
-                    <div class="ctitle">{{ b.title }}</div>
-                    <div v-if="b.author" class="cauthor">{{ b.author }}</div>
-                  </div>
-                  <div v-if="b.shelf_name" class="cshelf">{{ b.shelf_name }}</div>
-                </div>
-                <svg v-if="b.is_favorite" class="star" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>
-                <div v-if="b.progress > 0.01" class="progress"><i :style="{ width: Math.min(100, b.progress * 100) + '%' }"></i></div>
-              </div>
+              <BookCover v-for="b in row" :key="b.id" :book="b" @open="openBook(b)" />
             </div>
             <div class="shelf-plank"></div>
             <div class="shelf-under"></div>
@@ -552,10 +558,7 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
           <div v-for="b in sortedBooks" :key="b.id" class="row" :class="{ pressing: pressing === b.id }"
                @click="rowClick(b)" @contextmenu="onContext($event, b)"
                @pointerdown="pressStart(b)" @pointerup="pressEnd" @pointerleave="pressEnd" @pointercancel="pressEnd">
-            <div class="mini" :style="coverStyle(b)">
-              <div class="spine"></div>
-              <div class="mt"><b>{{ (b.title || "").slice(0, 4) }}</b><small>{{ (b.format || "").toUpperCase() }}</small></div>
-            </div>
+            <BookCover :book="b" mini />
             <div class="row-main">
               <div class="row-title">{{ b.title }}</div>
               <div class="meta">
@@ -595,15 +598,7 @@ const initial = (u) => ((u?.nickname || u?.username || "V")[0] || "V").toUpperCa
           <template v-else>
             <div v-for="(row, ri) in chunk(shelfBooks)" :key="ri" class="shelf-block">
               <div class="shelf-books">
-                <div v-for="b in row" :key="b.id" class="cover" :style="coverStyle(b)" @click="openBook(b)">
-                  <div class="spine"></div>
-                  <div class="frame">
-                    <span class="fmt-pill">{{ (b.format || "").toUpperCase() }}</span>
-                    <div class="title-wrap"><div class="ctitle">{{ b.title }}</div><div v-if="b.author" class="cauthor">{{ b.author }}</div></div>
-                    <div v-if="b.shelf_name" class="cshelf">{{ b.shelf_name }}</div>
-                  </div>
-                  <svg v-if="b.is_favorite" class="star" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>
-                </div>
+                <BookCover v-for="b in row" :key="b.id" :book="b" @open="openBook(b)" />
               </div>
               <div class="shelf-plank"></div>
               <div class="shelf-under"></div>
